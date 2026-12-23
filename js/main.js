@@ -14,6 +14,7 @@ import { GyroscopeController, wrapPi } from './gyroscope.js';
 import { HandTracker, HandRenderer } from './hand-tracking.js';
 import { WindowManager, InteractionManager, SpatialPanel, PX, h, icon } from './window-manager.js';
 import { NativeInput, VirtualKeyboard } from './virtual-keyboard.js';
+import { RoomSpace } from './space.js';
 import { createApps } from './apps.js';
 
 const $ = id => document.getElementById(id);
@@ -25,7 +26,7 @@ const damp = (a, b, l, dt) => a + (b - a) * (1 - Math.exp(-l * dt));
 const CAMERA_FOV = 64;
 const DEFAULTS = {
   mode: 'mr', theme: 'sunset', volume: .8, ptBright: 1, smoothing: .5, cameraFov: CAMERA_FOV,
-  hands: true, engine: 'auto', detail: 640, quality: 'auto', autoHide: true, welcomed: false,
+  eyeHeight: 1.6, hands: true, engine: 'auto', detail: 640, quality: 'auto', autoHide: true, welcomed: false,
 };
 
 /* ================================================================== ambiente */
@@ -300,7 +301,7 @@ class Dock {
     m.setAttribute('aria-label', mr ? 'Ir para a sala virtual' : 'Ativar passthrough');
   }
   layout(instant) {
-    const { W, H, f, portrait } = this.sys.view, w = portrait ? 580 : 962, hh = portrait ? 220 : 104;
+    const { W, H, f, portrait } = this.sys.view, w = portrait ? 580 : 1050, hh = portrait ? 220 : 104;
     this.el.style.width = w + 'px';
     const s = Math.min((W - this.sys.view.inset * 2) * .9 / w, H * .21 / 104, .95);
     const down = H / 2 - hh * s / 2 - H * (portrait ? .035 : .05), angle = Math.atan(down / f);
@@ -332,7 +333,7 @@ class HorizonSystem {
     this.video = $('passthrough'); this.worldCanvas = $('world');
     this.scene = new THREE.Scene(); this.cssScene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(60, 1, .04, 420);
-    this.camera.position.set(0, 1.6, 0);
+    this.camera.position.set(0, this.settings.eyeHeight, 0);
     this.scene.add(this.camera);
 
     this.renderer = new THREE.WebGLRenderer({ canvas: this.worldCanvas, alpha: true, antialias: true, powerPreference: 'high-performance' });
@@ -357,6 +358,7 @@ class HorizonSystem {
     this.hands = new HandTracker(this.video);
     this.handRenderer = new HandRenderer($('hands'));
     this.wm = new WindowManager(this);
+    this.space = new RoomSpace(this);
     this.nativeInput = new NativeInput(this);
     this.keyboard = new VirtualKeyboard(this);
     this.apps = createApps(this);
@@ -489,7 +491,7 @@ class HorizonSystem {
     addEventListener('keydown', e => {
       if (e.target.tagName === 'INPUT') return;
       const look = { ArrowLeft: [.12, 0], ArrowRight: [-.12, 0], ArrowUp: [0, .08], ArrowDown: [0, -.08] }[e.key];
-      if (look) this.gyro.addLook(...look);
+      if (look) this.look(...look);
       else if (e.key === 'Escape') this.arena ? this.arena.pause() : this.toggleMenu();
     });
   }
@@ -605,15 +607,20 @@ class HorizonSystem {
     if (this.view.tight || (this.settings.autoHide && !this.view.portrait)) setTimeout(() => this.dock.hide(), 260);
   }
   recenter(silent = false) {
-    const pitch = this.gyro.active ? clamp(this.gyro.pitch, -1, 1) : 0;
-    this.gyro.recenter();
+    const pitch = this.gyro.active ? clamp(this.gyro.pitch, -1, 1) : 0, fixed = this.space.anchored;
+    // Preso à sala, o mundo não gira: são as janelas que vêm para a frente.
+    this.front = fixed ? this.gyro.yaw : 0;
+    if (!fixed) this.gyro.recenter();
     if (!this.gyro.active) this.gyro.free.pitch = 0;
-    this.wm.recenter(0, pitch);
-    if (this.dock.isOpen) { this.dock.yaw = 0; this.dock.pitch = pitch; this.dock.layout(); }
+    this.wm.recenter(this.front, pitch);
+    if (this.dock.isOpen) { this.dock.yaw = this.front; this.dock.pitch = pitch; this.dock.layout(); }
     if (this.keyboard.isOpen) this.keyboard.layout();
     this.apps.onRecenter?.(pitch);
     if (!silent) this.sound.play('recenter');
   }
+  /** Arraste na tela. Com o mundo preso à sala, gira só as janelas. */
+  look(dYaw, dPitch) { if (this.gyro.active && this.space.anchored) this.turnPanels(dYaw); else this.gyro.addLook(dYaw, dPitch); }
+  turnPanels(d) { this.wm.turn(d); for (const p of [this.dock?.panel, this.keyboard?.panel]) if (p) { p.goal.yaw += d; p.now.yaw += d; } if (this.dock) this.dock.yaw = (this.dock.yaw ?? 0) + d; }
   hint(text, ms = 4000) {
     const el = $('hint'); el.textContent = text; el.classList.add('show');
     el.classList.toggle('low', this.wm.visible.some(w => w.opts.anchor === 'top'));     // não cobre as paletas do topo
@@ -662,6 +669,7 @@ class HorizonSystem {
     if (Math.abs(goal - this.view.f) > .4) { this.view.f = damp(this.view.f, goal, 7, dt); this.#applyFocal(); this.wm.relayout(); if (this.dock.isOpen) this.dock.layout(); }
 
     this.gyro.update(dt);
+    this.space.update(dt);
     this.camera.updateMatrixWorld();
     this.hands.update(dt, now);
     this.interaction.update(dt);

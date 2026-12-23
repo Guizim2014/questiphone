@@ -26,6 +26,9 @@ export class GyroscopeController {
     this.primed = false;
     this.worldYaw = 0;          // rotação aplicada ao mundo
     this.worldYawGoal = 0;
+    this.drift = 0;             // correção de rumo aprendida com a câmera (space.js)
+    this.sync = null;           // instante a mostrar, em ms: o do quadro de vídeo na tela
+    this.ring = Array.from({ length: 96 }, () => ({ t: -1, q: new Quaternion() })); this.head = 0;
     this.free = { yaw: 0, pitch: 0, vYaw: 0, vPitch: 0 };
 
     this._e = new Euler(); this._q = new Quaternion(); this._v = new Vector3();
@@ -52,12 +55,22 @@ export class GyroscopeController {
     this.raw.setFromEuler(this._e)
       .multiply(BACK_CAMERA)
       .multiply(this._q.setFromAxisAngle(Z_AXIS, -GyroscopeController.screenAngle()));
+    const s = this.ring[this.head = (this.head + 1) % this.ring.length], n = performance.now();
+    s.t = Math.abs(n - e.timeStamp) < 120 ? e.timeStamp : n; s.q.copy(this.raw);
     if (!this.primed) {
       this.primed = true; this.active = true;
       this.smooth.copy(this.raw);
       this.worldYaw = this.worldYawGoal = -this.#yawOf(this.raw);
       this.onfirst?.();
     }
+  }
+
+  /** Orientação do sensor em um instante passado, interpolada. null se não houver registro. */
+  at(t, out) {
+    const { ring, head } = this, n = ring.length; let b = ring[head]; if (b.t < 0) return null;
+    if (t >= b.t) return out.copy(b.q);
+    for (let i = 1; i < n; i++) { const a = ring[(head - i + n) % n]; if (a.t < 0 || a.t > b.t) return null; if (a.t <= t) return out.slerpQuaternions(a.q, b.q, (t - a.t) / Math.max(1e-3, b.t - a.t)); b = a; }
+    return null;
   }
 
   #yawOf(q) {
@@ -90,9 +103,11 @@ export class GyroscopeController {
       // Corte adaptativo: parado filtra o tremor, em movimento segue sem atraso.
       const speed = this.smooth.angleTo(this.raw) / Math.max(dt, .001);
       const cutoff = MathUtils.lerp(14, 2.2, this.smoothing) + speed * MathUtils.lerp(14, 5, this.smoothing);
-      this.smooth.slerp(this.raw, 1 - Math.exp(-2 * Math.PI * cutoff * dt * .5));
+      // Com o passthrough medido, vale a pose exata do quadro na tela; senão, a mais nova, suavizada.
+      if (this.sync && this.at(this.sync, this._q)) this.smooth.slerp(this._q, 1 - Math.exp(-dt * 90));
+      else this.smooth.slerp(this.raw, 1 - Math.exp(-2 * Math.PI * cutoff * dt * .5));
       this.worldYaw += (this.worldYawGoal - this.worldYaw) * (1 - Math.exp(-11 * dt));
-      cam.quaternion.setFromAxisAngle(Y_AXIS, this.worldYaw).multiply(this.smooth);
+      cam.quaternion.setFromAxisAngle(Y_AXIS, this.worldYaw + this.drift).multiply(this.smooth);
     } else {
       cam.quaternion.setFromEuler(this._e.set(this.free.pitch, this.free.yaw, 0, 'YXZ'));
     }

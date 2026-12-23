@@ -42,6 +42,8 @@ const ICONS = {
   wifi: '<path d="M3 9.500a13.400 13.400 0 0118 0M6.200 13a8.600 8.600 0 0111.600 0M9.300 16.300a4 4 0 015.400 0"/><circle cx="12" cy="19.300" r=".6" fill="currentColor"/>',
   nowifi: '<path d="M3 9.500a13.400 13.400 0 0118 0M9.300 16.300a4 4 0 015.400 0M4 4l16 16"/>',
   battery: '<rect x="2.600" y="7.400" width="16.400" height="9.200" rx="2.800"/><path d="M21.600 10.600v2.800"/>',
+  scan: '<path d="M4 8.400V6a2 2 0 012-2h2.400M15.600 4H18a2 2 0 012 2v2.400M20 15.600V18a2 2 0 01-2 2h-2.400M8.400 20H6a2 2 0 01-2-2v-2.400"/><path d="M12 7.600l4 2.200v4.400l-4 2.200-4-2.200V9.800z"/><path d="M8.200 9.900L12 12l3.800-2.100M12 12v4.200"/>',
+  chair: '<path d="M7 3.600v9.800M17 3.600v9.800M7 6.400h10M6 13.400h12v2.600H6zM7.400 16v4.600M16.600 16v4.600"/>',
   recenter: '<circle cx="12" cy="12" r="6.800"/><circle cx="12" cy="12" r="1.500" fill="currentColor"/><path d="M12 2.600v3.400M12 18v3.400M2.600 12H6M18 12h3.400"/>',
   gun: '<path d="M3 7.600h15.600l1.800 1.400v3H11l-1.400 2.400H8.200L6.800 19H3.400l1.800-7H3z"/><path d="M11 12v1.200a1.800 1.800 0 01-1.800 1.800M15.600 7.600V5.800"/>',
   globe: '<circle cx="12" cy="12" r="8.800"/><path d="M3.400 12h17.200M12 3.200c5 5 5 12.600 0 17.600-5-5-5-12.600 0-17.600z"/>',
@@ -385,6 +387,9 @@ export class WindowManager {
     }
   }
 
+  /** Gira o conjunto de janelas em torno da pessoa, sem mexer no mundo. */
+  turn(d) { this.baseYaw += d; for (const w of this.list) { w.panel.goal.yaw += d; w.panel.now.yaw += d; } }
+
   /** Traz tudo de volta para a frente do usuário. */
   recenter(yaw, pitch) {
     this.baseYaw = yaw; this.basePitch = pitch;
@@ -651,7 +656,7 @@ export class InteractionManager {
         pinch0.w.panel.place({ dist: clamp(pinch0.dist * pinch0.d / Math.max(20, d), sys.wm.R * .45, sys.wm.R * 2.4) });
         return;
       }
-      sys.gyro.addLook((p.x - p.lx) / sys.view.f, (p.y - p.ly) / sys.view.f);
+      sys.look((p.x - p.lx) / sys.view.f, (p.y - p.ly) / sys.view.f);
       p.lx = p.x; p.ly = p.y;
     });
     const up = e => {

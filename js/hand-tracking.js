@@ -250,6 +250,7 @@ export class HandState {
     this.fWorld = new OneEuroBank(63, 1.6, 9);
     this.fCursor = new OneEuroBank(2, 1.0, 11);
     this.depth = .45; this.palm = .15;
+    this.area = null;                     // onde a mão e o antebraço estão no vídeo, de 0 a 1
 
     this.ratio = 1; this.strength = 0; this.pinching = false; this._pinchVotes = 0; this.fall = 0; this.closest = 1; this.rate = 25;
     this.open = false; this.fist = false; this.gun = false; this.hammer = false; this.trigger = false;
@@ -266,6 +267,9 @@ export class HandState {
 
   /** Nova detecção. lm e wl vêm do MediaPipe; map() converte para unidades da tela. */
   observe(lm, wl, map, t) {
+    let x0 = 1, y0 = 1, x1 = 0, y1 = 0; for (const q of lm) { x0 = Math.min(x0, q.x); y0 = Math.min(y0, q.y); x1 = Math.max(x1, q.x); y1 = Math.max(y1, q.y); }
+    const bx = lm[0].x + (lm[0].x - lm[9].x) * 1.6, by = lm[0].y + (lm[0].y - lm[9].y) * 1.6;
+    this.area = [Math.min(x0, bx) - .03, Math.min(y0, by) - .04, Math.max(x1, bx) + .03, Math.max(y1, by) + .04];
     const appeared = !this.visible;
     for (let i = 0; i < 21; i++) {
       map(lm[i], this.imageIn, i * 3);

@@ -17,6 +17,7 @@ const RECIPES = {
   menuClose: s => { s.tone({ f: 587, to: 370, d: .18, g: .12, rev: .35 }); },
   grab: s => { s.tone({ f: 240, to: 360, d: .09, g: .2, type: 'triangle' }); s.noise({ d: .04, g: .05, ff: 1800 }); },
   release: s => { s.tone({ f: 380, to: 220, d: .11, g: .18, type: 'triangle' }); },
+  scan: s => { s.noise({ d: 1.1, g: .06, ff: 300, ft: 5200, q: 1.4, rev: .5 }); [330, 440, 587, 880].forEach((f, i) => s.tone({ f, d: .5, g: .06, at: i * .16, rev: .6 })); },
   recenter: s => { s.noise({ d: .42, g: .07, ff: 500, ft: 3200, q: 1.6, rev: .4 }); [440, 660, 880].forEach((f, i) => s.tone({ f, d: .28, g: .075, at: .1 + i * .06, rev: .55 })); },
   toMR: s => { s.noise({ d: .7, g: .13, ff: 2800, ft: 350, q: .7, rev: .35 }); s.tone({ f: 660, to: 440, d: .5, g: .09, rev: .5 }); },
   toVR: s => { s.noise({ d: .7, g: .13, ff: 350, ft: 3200, q: .7, rev: .35 }); s.tone({ f: 330, to: 660, d: .5, g: .09, rev: .5 }); },

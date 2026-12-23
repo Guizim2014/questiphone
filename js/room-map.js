@@ -21,7 +21,7 @@ export class RoomMap {
     const n = this.nx * this.ny * this.nz;
     this.d = new Float32Array(n).fill(1); this.w = new Float32Array(n); this.born = new Uint16Array(n);
     this.box = null;                                   // faixa de voxels já observada
-    this.frames = 0; this.tick = 1; this.walls = []; this.ceilingY = 0;
+    this.frames = 0; this.tick = 1; this.eyes = []; this.walls = []; this.ceilingY = 0;
   }
   idx(x, y, z) { return (y * this.nz + z) * this.nx + x; }
 
@@ -116,7 +116,7 @@ export class RoomMap {
         d[i] = (d[i] * W0 + val * k) / (W0 + k); w[i] = Math.min(9, W0 + k); touched++;
       }
     }
-    this.frames++; this.tick++;
+    this.frames++; this.tick++; if (!this.eyes.some(e => Math.hypot(e[0] - p[0], e[2] - p[2]) < .25)) this.eyes.push([p[0], p[1], p[2]]);
     return touched;
   }
 
@@ -165,7 +165,7 @@ export class RoomMap {
     // Rumo das paredes: quase todas são perpendiculares entre si.
     let sx = 0, sy = 0;
     for (let i = 0; i < n; i++) { if (Math.abs(nor[i * 3 + 1]) > .3 || pos[i * 3 + 1] < .25) continue; const a = Math.atan2(nor[i * 3], nor[i * 3 + 2]) * 4; sx += Math.cos(a); sy += Math.sin(a); }
-    const th = Math.atan2(sy, sx) / 4, found = [];
+    const th = this.yaw = Math.atan2(sy, sx) / 4, found = [];
     for (let k = 0; k < 4; k++) {
       const a = th + k * Math.PI / 2, nx = Math.sin(a), nz = Math.cos(a), bin = .05, off = 400, hist = new Float32Array(800), list = [];
       for (let i = 0; i < n; i++) { if (nor[i * 3] * nx + nor[i * 3 + 2] * nz < .8) continue; const e = pos[i * 3] * nx + pos[i * 3 + 2] * nz, b = Math.floor(e / bin) + off; if (b > 0 && b < 799) { hist[b]++; list.push(i); } }
@@ -177,19 +177,45 @@ export class RoomMap {
         // Extensão: ao longo da parede e na altura. Baixa demais é móvel.
         let se = 0, cnt = 0, top = 0, low = 9; const c0 = (bi - off + .5) * bin, along = new Map(), mem = [];
         for (const i of list) { const e = pos[i * 3] * nx + pos[i * 3 + 2] * nz; if (Math.abs(e - c0) > .15) continue; se += e; cnt++; const y = pos[i * 3 + 1]; top = Math.max(top, y); low = Math.min(low, y); mem.push(i); const t = Math.floor((pos[i * 3] * nz - pos[i * 3 + 2] * nx) / .16); const q = along.get(t) || [9, 0]; q[0] = Math.min(q[0], y); q[1] = Math.max(q[1], y); along.set(t, q); }
-        const tall = [...along].filter(([, q]) => q[1] > 1.55 && q[1] - q[0] > .5); if (tall.length * .16 < .55 || top < 1.7) continue;
-        const e = se / cnt, ts = [...along.keys()].sort((p, q) => p - q), segs = []; let from = ts[0], last = ts[0];
+        const tall = [...along].filter(([, q]) => q[1] > 1.55 && q[1] - q[0] > .5);
+        // Sem ver o topo: vale como parede o plano mais externo, com quase nada escaneado atrás dele.
+        if (tall.length * .16 < .55 || top < 1.7) {
+          if (top < 1.15 || along.size * .16 < .9) continue;
+          let behind = 0; for (let i = 0; i < n; i++) if (pos[i * 3] * nx + pos[i * 3 + 2] * nz < c0 - .3 && along.has(Math.floor((pos[i * 3] * nz - pos[i * 3 + 2] * nx) / .16))) behind++;
+          if (behind > cnt * .06) continue;
+        }
+        // Só conta o trecho mais alto que uma mesa ou um sofá.
+        const e = se / cnt, ts = [...along].filter(([, q]) => q[1] > 1.1).map(([t]) => t).sort((p, q) => p - q), segs = []; let from = ts[0], last = ts[0];
         for (const t of ts.slice(1)) { if (t - last > 5) { segs.push([from, last + 1]); from = t; } last = t; } segs.push([from, last + 1]);
         found.push({ nx, nz, e, cnt, top, mem, segs: segs.map(([p, q]) => [p * .16, q * .16]).filter(([p, q]) => q - p > .3) });
       }
     }
-    // A frente reta de um armário parece parede: se há outra parede logo atrás no mesmo trecho, é móvel.
-    this.walls = found.filter(A => !found.some(B => B !== A && A.nx * B.nx + A.nz * B.nz > .99 && A.e > B.e + .25 && A.e < B.e + 1.1 && B.cnt > A.cnt * .5 && overlap(A.segs, B.segs) > .5 * A.segs.reduce((s, [p, q]) => s + q - p, 0)));
+    this.walls = this.#choose(found);
     for (const W of this.walls) for (const i of W.mem) if (cls[i] === CLASS.object) cls[i] = CLASS.wall;
     for (const W of this.walls) delete W.mem;
     m.cls = cls; m.floorArea = floorN * a2;
     m.count = { walls: this.walls.length, ceiling: this.ceilingY > 0, floor: m.floorArea > .6 };
     return m;
+  }
+  /** Entre os planos verticais achados, separa as paredes de verdade de móveis altos e de cópias por erro de medida. */
+  #choose(found) {
+    const len = W => W.segs.reduce((n, [p, q]) => n + q - p, 0), near = (A, B) => A.segs.some(([p, q]) => B.segs.some(([r, t]) => p < t + .5 && r < q + .5));
+    // Uma parede só existe se alguma foto foi tirada do lado de dentro dela.
+    let list = found.filter(W => W.segs.length && (!this.eyes.length || this.eyes.some(o => o[0] * W.nx + o[2] * W.nz > W.e + .2)));
+    for (let again = true; again;) {
+      again = false;
+      pairs: for (const A of list) for (const B of list) {                    // A está na frente de B
+        const gap = A.e - B.e; if (A === B || A.nx * B.nx + A.nz * B.nz < .99 || gap < 0 || gap > 1.15 || !near(A, B)) continue;
+        const over = overlap(A.segs, B.segs), la = len(A), lb = len(B); let drop = null;
+        if (over < .35 * Math.min(la, lb)) {
+          if (gap < .45) { A.e = (A.e * A.cnt + B.e * B.cnt) / (A.cnt + B.cnt); A.cnt += B.cnt; A.top = Math.max(A.top, B.top); A.mem.push(...B.mem); A.segs = union(A.segs, B.segs); drop = B; }        // a mesma parede, medida em duas partes
+          else if (la < 1.2 && lb > la * 1.3) drop = A;
+          else continue;
+        } else drop = lb > la * 1.3 || B.cnt > A.cnt * 1.5 ? A : B;                                  // frente de armário, ou eco atrás da parede
+        list = list.filter(W => W !== drop); again = true; break pairs;
+      }
+    }
+    return list;
   }
   /** Encosta no plano os vértices de chão, parede e teto: some o ondulado da profundidade estimada. */
   snap(m) {
@@ -198,23 +224,36 @@ export class RoomMap {
       if (c === CLASS.floor) { m.pos[o + 1] = 0; m.nor[o] = m.nor[o + 2] = 0; m.nor[o + 1] = 1; }
       else if (c === CLASS.ceiling) { m.pos[o + 1] = this.ceilingY; m.nor[o] = m.nor[o + 2] = 0; m.nor[o + 1] = -1; }
       else if (c === CLASS.wall) {
-        let B = null, bd = .2; for (const W of this.walls) { const e = m.pos[o] * W.nx + m.pos[o + 2] * W.nz - W.e; if (Math.abs(e) < bd && m.nor[o] * W.nx + m.nor[o + 2] * W.nz > .7) { bd = Math.abs(e); B = W; } }
+        let B = null, bd = .32; for (const W of this.walls) { const e = m.pos[o] * W.nx + m.pos[o + 2] * W.nz - W.e; if (Math.abs(e) < bd && m.nor[o] * W.nx + m.nor[o + 2] * W.nz > .7) { bd = Math.abs(e); B = W; } }
         if (B) { const e = m.pos[o] * B.nx + m.pos[o + 2] * B.nz - B.e; m.pos[o] -= B.nx * e; m.pos[o + 2] -= B.nz * e; m.nor[o] = B.nx; m.nor[o + 1] = 0; m.nor[o + 2] = B.nz; }
       }
     }
+    // Fora da malha: faces que nenhuma foto poderia ter visto e o eco logo atrás das paredes.
+    const n = m.cls.length, bad = new Uint8Array(n), { pos, nor, idx } = m;
+    for (let i = 0, o = 0; i < n; i++, o += 3) {
+      const x = pos[o], y = pos[o + 1], z = pos[o + 2]; if (m.cls[i] !== CLASS.object) continue;
+      if (this.eyes.length && !this.eyes.some(e => (e[0] - x) * nor[o] + (e[1] - y) * nor[o + 1] + (e[2] - z) * nor[o + 2] > 0) || this.#behind(x, z)) bad[i] = 1;
+    }
+    let k = 0; for (let t = 0; t < idx.length; t += 3) if (!bad[idx[t]] && !bad[idx[t + 1]] && !bad[idx[t + 2]]) { idx[k] = idx[t]; idx[k + 1] = idx[t + 1]; idx[k + 2] = idx[t + 2]; k += 3; }
+    m.idx = idx.slice(0, k); m.bad = bad;
     return m;
   }
+  /** Até um metro atrás de uma parede já reconhecida. */
+  #behind(x, z) { for (const W of this.walls) { const e = x * W.nx + z * W.nz - W.e; if (e > -.06 || e < -1) continue; const t = x * W.nz - z * W.nx; for (const [p, q] of W.segs) if (t > p - .1 && t < q + .1) return true; } return false; }
 
   /* ---- 5. física ---- */
   /** Caixas estáticas [cx, cy, cz, meia largura, meia altura, meia profundidade, rumo]. */
   solids(m) {
     const g = .08, cells = new Map(), out = [];
     for (let i = 0; i < m.cls.length; i++) {
-      if (m.cls[i] !== CLASS.object) continue; const y = m.pos[i * 3 + 1]; if (y < .1 || y > 2.1) continue;
+      if (m.cls[i] !== CLASS.object || m.bad?.[i]) continue; const y = m.pos[i * 3 + 1]; if (y < .1 || y > 2.1) continue;
       const k = Math.round(m.pos[i * 3] / g) * 4096 + Math.round(m.pos[i * 3 + 2] / g), up = m.nor[i * 3 + 1] > .55, q = cells.get(k) || { top: 0, up: 0, low: 9 };
       if (up) q.up = Math.max(q.up, y); q.top = Math.max(q.top, y); q.low = Math.min(q.low, y); cells.set(k, q);
     }
     const H = new Map(); for (const [k, q] of cells) H.set(k, Math.max(1, Math.round((q.up || q.top) / .05)));
+    // Manchas ligadas: as grandes são móveis; as muito pequenas são ruído e não viram obstáculo.
+    const seen = new Set(); this.furniture = 0;
+    for (const k of [...H.keys()]) { if (seen.has(k)) continue; const st = [k]; seen.add(k); for (let i = 0; i < st.length; i++) for (const d of [1, -1, 4096, -4096, 4097, -4097, 4095, -4095]) if (H.has(st[i] + d) && !seen.has(st[i] + d)) { seen.add(st[i] + d); st.push(st[i] + d); } if (st.length > 14) this.furniture++; else if (st.length < 5) for (const q of st) H.delete(q); }
     // Junta células vizinhas de mesma altura em retângulos.
     const xz = k => { const z = ((k % 4096) + 4096 + 2048) % 4096 - 2048; return [(k - z) / 4096, z]; }, keys = [...H.keys()].sort((a, b) => a - b), done = new Set();
     for (const k of keys) {
@@ -253,6 +292,30 @@ export class RoomMap {
   }
 }
 
+/** Volume compacto da sala pronta: distância até a superfície e primeiro obstáculo numa direção. */
+export class Volume {
+  constructor(v) { Object.assign(this, v); this.row = this.nx; this.slab = this.nx * this.nz; }
+  /** Distância com sinal, em unidades do volume (-1 a 1). Fora do que foi visto vale 1 (ar livre). */
+  sdf(x, y, z) {
+    const { s, nx, ny, nz, row, slab, d } = this, X = (x - this.ox) / s - .5, Y = (y - this.oy) / s - .5, Z = (z - this.oz) / s - .5, ix = Math.floor(X), iy = Math.floor(Y), iz = Math.floor(Z);
+    if (ix < 0 || iy < 0 || iz < 0 || ix >= nx - 1 || iy >= ny - 1 || iz >= nz - 1) return 1;
+    const i = (iy * nz + iz) * row + ix, fx = X - ix, fy = Y - iy, fz = Z - iz; let v = 0;
+    for (let k = 0; k < 8; k++) { const q = d[i + (k & 1) + (k & 2 ? slab : 0) + (k & 4 ? row : 0)]; if (q === 127) return 1; v += q * (k & 1 ? fx : 1 - fx) * (k & 2 ? fy : 1 - fy) * (k & 4 ? fz : 1 - fz); }
+    return v / 126;
+  }
+  /** Distância até a primeira superfície sólida, ou Infinity. Direção unitária. */
+  raycast(o, r, max = 12) {
+    let prev = 1;
+    for (let t = .12; t < max; t += .055) { const v = this.sdf(o.x + r.x * t, o.y + r.y * t, o.z + r.z * t); if (v < 0 && prev < 1) return prev > 0 ? t - .055 * (v / (v - prev)) : t; prev = v; }
+    return Infinity;
+  }
+  normal(x, y, z, out) {
+    const e = this.s, a = this.sdf(x + e, y, z) - this.sdf(x - e, y, z), b = this.sdf(x, y + e, z) - this.sdf(x, y - e, z), c = this.sdf(x, y, z + e) - this.sdf(x, y, z - e), l = Math.hypot(a, b, c);
+    return l < .05 ? out.set(0, 1, 0) : out.set(a / l, b / l, c / l);
+  }
+}
+
+const union = (A, B) => { const l = [...A, ...B].map(x => [...x]).sort((p, q) => p[0] - q[0]), out = [l[0]]; for (const x of l.slice(1)) { const o = out.at(-1); if (x[0] <= o[1] + .4) o[1] = Math.max(o[1], x[1]); else out.push(x); } return out; };
 const overlap = (A, B) => { let s = 0; for (const [a, b] of A) for (const [c, d] of B) s += Math.max(0, Math.min(b, d) - Math.max(a, c)); return s; };
 const CORN = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0], [0, 0, 1], [1, 0, 1], [0, 1, 1], [1, 1, 1]];
 const EDGES = [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]];
