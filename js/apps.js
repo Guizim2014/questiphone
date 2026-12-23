@@ -288,7 +288,7 @@ class Questub {
     const close = () => { this.sheet?.close(); this.sheet = null; scrollTo(0, 0); };
 
     const paste = async e => {
-      if (!e.isTrusted) return say('O iOS só libera a área de transferência com um toque do dedo.', 'err');
+      if (!(e.isTrusted || e.fromTouch)) return say('O iOS só libera a área de transferência com um toque do dedo.', 'err');
       try { const t = await readClipboard(); if (!t) return say('A área de transferência está vazia.', 'err'); input.value = t; say('Chave colada. Toque em Salvar e Entrar.', 'ok'); }
       catch { say('O Safari bloqueou a colagem. Segure o dedo no campo e escolha Colar.', 'err'); input.focus(); }
     };
@@ -761,7 +761,7 @@ class Browser {
     this.stack = []; this.pos = -1;
     this.url = textField(sys, { placeholder: 'Endereço ou assunto', label: 'Endereço ou pesquisa', iconName: 'globe', onSubmit: q => this.go(q) });
     this.body = h('div', { class: 'br-body' });
-    const external = h('button', { class: 'icon-btn', html: icon('external'), 'aria-label': 'Abrir no Safari', on: { click: e => { const u = this.stack[this.pos]; const href = u?.startsWith('http') ? u : WIKI + (u?.startsWith('wiki:') ? '/wiki/' + encodeURIComponent(u.slice(5)) : ''); if (!e.isTrusted) return sys.toast('Toque com o dedo', 'O Safari só abre abas com um toque real.', 'phone'); window.open(href, '_blank', 'noopener'); } } });
+    const external = h('button', { class: 'icon-btn', html: icon('external'), 'aria-label': 'Abrir no Safari', on: { click: e => { const u = this.stack[this.pos]; const href = u?.startsWith('http') ? u : WIKI + (u?.startsWith('wiki:') ? '/wiki/' + encodeURIComponent(u.slice(5)) : ''); if (!(e.isTrusted || e.fromTouch)) return sys.toast('Toque com o dedo', 'O Safari só abre abas com um toque real.', 'phone'); window.open(href, '_blank', 'noopener'); } } });
     sys.wm.open({
       id: 'browser', title: 'Navegador', size: p => (p ? { w: 580, h: 820 } : { w: 1000, h: 560 }),
       content: h('div', { class: 'panel grow', style: { display: 'flex', 'flex-direction': 'column' } },

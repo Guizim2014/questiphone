@@ -30,7 +30,7 @@ export function textField(sys, { placeholder = '', value = '', iconName = 'searc
     submit() { onSubmit?.(value.trim()); },
   };
   field.set(value, false);
-  el.addEventListener('click', e => (e.isTrusted ? sys.nativeInput : sys.keyboard).open(field));
+  el.addEventListener('click', e => ((e.isTrusted || e.fromTouch) ? sys.nativeInput : sys.keyboard).open(field));
   el.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); sys.nativeInput.open(field); } });
   return field;
 }
@@ -126,7 +126,7 @@ export class VirtualKeyboard {
 
   #toNative(e) {
     const f = this.field;
-    if (!e.isTrusted) { this.sys.toast('Toque com o dedo', 'O iOS só abre o teclado do iPhone com um toque real.', 'phone'); return; }
+    if (!(e.isTrusted || e.fromTouch)) { this.sys.toast('Toque com o dedo', 'O iOS só abre o teclado do iPhone com um toque real.', 'phone'); return; }
     this.sys.nativeInput.open(f);
   }
 

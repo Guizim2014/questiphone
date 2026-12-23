@@ -420,6 +420,21 @@ export class WindowManager {
 
 const TAPPABLE = 'button, a[href], a[data-tap], [data-tap], input, label, [data-drag]';
 
+/**
+ * Elemento tocável num ponto. Em painéis 3D o navegador às vezes acerta o fundo em vez do botão;
+ * nesse caso vale o menor botão do painel cujo retângulo contém o ponto.
+ */
+function pickAt(x, y, el = document.elementFromPoint(x, y)) {
+  const direct = el?.closest?.(TAPPABLE);
+  if (direct || !el?.closest?.('#spatial') || el.tagName === 'IFRAME' || el.closest('[data-drag]')) return { el, tap: direct || null };
+  let tap = null, area = Infinity;
+  for (const b of el.querySelectorAll(TAPPABLE)) {
+    const r = b.getBoundingClientRect(), a = r.width * r.height;
+    if (a && a < area && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) { tap = b; area = a; }
+  }
+  return { el: tap || el, tap };
+}
+
 export class InteractionManager {
   constructor(sys) {
     this.sys = sys;
@@ -460,8 +475,8 @@ export class InteractionManager {
   #hover(p, hand) {
     if (p.down) return;
     if ((this.tick + (hand.side === 'left' ? 1 : 0)) % 2) return;     // um teste a cada dois quadros por mão
-    const el = document.elementFromPoint(p.x, p.y);
-    this.#setHover(p, el?.closest?.(TAPPABLE));
+    const { el, tap } = pickAt(p.x, p.y);
+    this.#setHover(p, tap);
     const panel = el?.closest?.('#spatial');
     hand.hitDist = panel ? this.sys.wm.R * .97 : 2;
     if (!panel) { this.sys.rayFrom(p.x, p.y, p.ray); const d = this.sys.worldApp?.hover?.(p); if (d) hand.hitDist = d; }
@@ -475,7 +490,7 @@ export class InteractionManager {
   }
 
   #down(p) {
-    const el = document.elementFromPoint(p.x, p.y);
+    const { el, tap } = pickAt(p.x, p.y);
     Object.assign(p, { down: true, t0: performance.now(), sx: p.x, sy: p.y, lx: p.x, ly: p.y, moved: false, held: false, drag: null, world: false, scroll: null, target: el, vx: 0, vy: 0 });
     this.momentum = this.momentum.filter(m => !m.el.contains(el));
     const win = el?.closest?.('.win');
@@ -488,7 +503,7 @@ export class InteractionManager {
       p.world = !!this.sys.worldApp?.down(p);
       if (p.world) return;
     }
-    p.tap = el?.closest?.(TAPPABLE);
+    p.tap = tap;
     p.tap?.classList.add('pressed');
     if (p.tap) this.sys.sound.play('press');
     p.repeat = p.tap?.dataset.repeat != null;
@@ -551,10 +566,46 @@ export class InteractionManager {
     this.momentum = this.momentum.filter(m => Math.abs(m.v) > 20 && m.el.isConnected);
   }
 
+  /**
+   * Toque nos painéis 3D. Eles se movem com o giroscópio, então o ponto em que o dedo desce e o ponto
+   * em que sobe podem cair em elementos diferentes, e o clique nativo se perde. Vale o botão em que o dedo desceu.
+   */
+  #bindPanelTaps() {
+    let t = null;
+    const fire = tap => {
+      if (!tap.isConnected) return;
+      this.sys.sound.play(tap.classList.contains('key') ? 'key' : 'click');
+      const ev = new MouseEvent('click', { bubbles: true, cancelable: true, view: window });
+      ev.fromTouch = true; tap.dispatchEvent(ev);
+    };
+    document.addEventListener('pointerdown', e => {
+      clearTimeout(t?.timer); t = null;
+      if (!e.isPrimary || e.button !== 0 || this.sys.state.game || !e.target.closest?.('#spatial')) return;
+      const { tap } = pickAt(e.clientX, e.clientY, e.target);
+      if (tap && !tap.closest('[data-drag]')) t = { tap, id: e.pointerId, x: e.clientX, y: e.clientY, up: 0, timer: 0 };
+    }, true);
+    document.addEventListener('pointercancel', () => { t = null; }, true);
+    document.addEventListener('pointerup', e => {
+      if (!t || e.pointerId !== t.id) return;
+      if (Math.hypot(e.clientX - t.x, e.clientY - t.y) > 16) { t = null; return; }
+      const mine = t; mine.up = performance.now();
+      mine.timer = setTimeout(() => { if (t === mine) { t = null; mine.done = performance.now(); this._late = mine; fire(mine.tap); } }, 90);     // o clique nativo não veio
+    }, true);
+    document.addEventListener('click', e => {
+      if (!e.isTrusted || e.detail === 0) return;                       // teclado físico e cliques refeitos passam direto
+      if (this._late && performance.now() - this._late.done < 500) { this._late = null; e.stopImmediatePropagation(); e.preventDefault(); return; }   // chegou tarde: já foi atendido
+      if (!t?.up) return;
+      const { tap, timer } = t; clearTimeout(timer); t = null;
+      if (e.target.closest?.(TAPPABLE) === tap) return;                 // o nativo acertou
+      e.stopImmediatePropagation(); e.preventDefault(); fire(tap);
+    }, true);
+  }
+
   /** Modo híbrido: o DOM já recebe toques nativos; aqui tratamos som e o fundo 3D. */
   #bindTouch() {
     const { sys } = this, canvas = sys.worldCanvas, touches = new Map();
     let pinch0 = null, lastTap = 0;
+    this.#bindPanelTaps();
     document.addEventListener('click', e => {
       if (e.isTrusted && !sys.state.gameCapture) {
         const t = e.target.closest?.(TAPPABLE);

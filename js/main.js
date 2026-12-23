@@ -594,6 +594,9 @@ class HorizonSystem {
   }
   /** Chamado pelo gerenciador sempre que uma janela aparece: a Dock sai da frente. */
   windowOpened() {
+    // A janela nasce onde a pessoa está olhando, não onde o iPhone estava ao entrar.
+    const { gyro, wm } = this;
+    if (!this.state.theater && (Math.abs(wrapPi(gyro.yaw - wm.baseYaw)) > .3 || Math.abs(gyro.pitch - wm.basePitch) > .3)) wm.recenter(gyro.yaw, clamp(gyro.pitch, -1, 1));
     if (this.view.tight || (this.settings.autoHide && !this.view.portrait)) setTimeout(() => this.dock.hide(), 260);
   }
   recenter(silent = false) {
