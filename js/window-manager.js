@@ -1,0 +1,613 @@
+/**
+ * window-manager.js
+ *   Componentes (h, icon, slider, toggle, segmented, makeDrag)
+ *   SpatialPanel         elemento DOM ancorado em yaw/pitch/distância ao redor do usuário
+ *   WindowManager        até 3 janelas em arco: foco, arraste 3D, redimensionar, minimizar
+ *   InteractionManager   transforma mãos e toques em cliques, arrastes e rolagem
+ */
+import * as THREE from 'three';
+import { CSS3DObject } from 'three/addons/renderers/CSS3DRenderer.js';
+import { HOLD_MENU_S } from './hand-tracking.js';
+import { wrapPi } from './gyroscope.js';
+
+/** Metros por pixel CSS dentro do espaço 3D. */
+export const PX = .0016;
+const MAX_WINDOWS = 3;
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const damp = (cur, goal, lambda, dt) => cur + (goal - cur) * (1 - Math.exp(-lambda * dt));
+
+/* ------------------------------------------------------------------ ícones */
+
+const txt = (s, y = 15.4) => `<text x="12" y="${y}" text-anchor="middle" font-size="7.4" font-weight="800" fill="currentColor" stroke="none">${s}</text>`;
+const ICONS = {
+  gyro: '<circle cx="12" cy="12" r="2.4"/><ellipse cx="12" cy="12" rx="9.4" ry="4"/><ellipse cx="12" cy="12" rx="4" ry="9.4"/>',
+  camera: '<rect x="3" y="7" width="18" height="13" rx="3.6"/><circle cx="12" cy="13.5" r="3.6"/><path d="M8.4 7l1.5-2.6h4.2L15.6 7"/>',
+  audio: '<path d="M4 9.6v4.8h3.4L12 18.4V5.6L7.4 9.6z"/><path d="M15.4 9.2a4 4 0 010 5.6M18 6.6a7.6 7.6 0 010 10.8"/>',
+  mute: '<path d="M4 9.6v4.8h3.4L12 18.4V5.6L7.4 9.6z"/><path d="M16 9.6l4.8 4.8M20.800 9.6L16 14.4"/>',
+  back10: `<path d="M12 4.6a8 8 0 11-7.700 5.700"/><path d="M12.600 1.600L9.200 4.700l3.400 3.100"/>${txt('10', 15.4)}`,
+  fwd10: `<path d="M12 4.600a8 8 0 107.700 5.700"/><path d="M11.400 1.600l3.400 3.100-3.400 3.100"/>${txt('10', 15.4)}`,
+  home: '<path d="M4 10.600L12 4l8 6.600V19a1.600 1.600 0 01-1.600 1.600h-3.800v-5.800H9.400v5.800H5.600A1.600 1.600 0 014 19z"/>',
+  flame: '<path d="M12 3c.6 3.700 5.600 5.800 5.600 11A5.600 5.600 0 0112 20.600 5.600 5.600 0 016.400 14c0-2.300 1.200-3.700 2.400-4.900.2 1.600.9 2.500 1.900 2.900C10 9 10.700 5.300 12 3z"/>',
+  shorts: '<rect x="6.400" y="2.800" width="11.200" height="18.400" rx="3.600"/><path d="M10.600 9.200v5.600l4.400-2.800z"/>',
+  star: '<path d="M12 3.600l2.600 5.300 5.800.8-4.200 4.100 1 5.800L12 16.900l-5.200 2.700 1-5.800L3.600 9.700l5.800-.8z"/>',
+  history: '<path d="M4.200 12a7.900 7.900 0 107.800-7.900A8 8 0 005.300 7.700"/><path d="M4.600 3.900v4.200h4.200M12 7.800V12l3 1.900"/>',
+  search: '<circle cx="10.800" cy="10.800" r="6.400"/><path d="M15.600 15.600l4.800 4.800"/>',
+  gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2.900v2.600M12 18.500v2.600M21.100 12h-2.600M5.500 12H2.900M18.400 5.600l-1.800 1.800M7.400 16.600l-1.800 1.800M18.400 18.400l-1.800-1.800M7.400 7.400L5.600 5.600"/><circle cx="12" cy="12" r="6.500"/>',
+  close: '<path d="M6.400 6.400l11.200 11.200M17.600 6.400L6.400 17.600"/>',
+  minus: '<path d="M6 12h12"/>', plus: '<path d="M12 5.500v13M5.500 12h13"/>',
+  resize: '<path d="M14 4.800h5.200V10M10 19.200H4.800V14M19 5l-5.800 5.800M5 19l5.800-5.800"/>',
+  heart: '<path d="M12 20S4 15.200 4 9.500A4.300 4.300 0 0112 7.300a4.300 4.300 0 018 2.200C20 15.200 12 20 12 20z"/>',
+  curve: '<path d="M3.600 6.200c5.400 2 11.400 2 16.800 0v11.600c-5.400-2-11.400-2-16.800 0z"/>',
+  cinema: '<rect x="2.800" y="5" width="18.400" height="11.600" rx="2"/><path d="M7.600 20h8.800"/>',
+  wifi: '<path d="M3 9.500a13.400 13.400 0 0118 0M6.200 13a8.600 8.600 0 0111.600 0M9.300 16.300a4 4 0 015.400 0"/><circle cx="12" cy="19.300" r=".6" fill="currentColor"/>',
+  nowifi: '<path d="M3 9.500a13.400 13.400 0 0118 0M9.300 16.300a4 4 0 015.400 0M4 4l16 16"/>',
+  battery: '<rect x="2.600" y="7.400" width="16.400" height="9.200" rx="2.800"/><path d="M21.600 10.600v2.800"/>',
+  recenter: '<circle cx="12" cy="12" r="6.800"/><circle cx="12" cy="12" r="1.500" fill="currentColor"/><path d="M12 2.600v3.400M12 18v3.400M2.600 12H6M18 12h3.400"/>',
+  gun: '<path d="M3 7.600h15.600l1.800 1.400v3H11l-1.400 2.400H8.200L6.800 19H3.400l1.800-7H3z"/><path d="M11 12v1.200a1.800 1.800 0 01-1.800 1.800M15.600 7.600V5.800"/>',
+  globe: '<circle cx="12" cy="12" r="8.800"/><path d="M3.400 12h17.200M12 3.200c5 5 5 12.600 0 17.600-5-5-5-12.600 0-17.600z"/>',
+  cube: '<path d="M12 3l7.800 4.400v9.200L12 21l-7.800-4.400V7.400z"/><path d="M4.400 7.600L12 12l7.600-4.400M12 12v8.800"/>',
+  pen: '<path d="M4 20l1-4.200L15.800 5a2.200 2.200 0 013.200 3.200L8.200 19z"/><path d="M13.800 7l3.200 3.200"/>',
+  widgets: '<rect x="3.600" y="3.600" width="7" height="7" rx="2"/><rect x="13.400" y="3.600" width="7" height="7" rx="2"/><rect x="3.600" y="13.400" width="7" height="7" rx="2"/><circle cx="16.900" cy="16.900" r="3.500"/>',
+  vr: '<path d="M5.400 7h13.200A2.900 2.900 0 0121.500 10v4.200a2.900 2.900 0 01-2.900 2.900h-2.300c-.9 0-1.700-.4-2.200-1.100l-.9-1.200a1.500 1.500 0 00-2.400 0l-.9 1.200c-.5.700-1.300 1.100-2.200 1.100H5.400a2.900 2.900 0 01-2.900-2.900V10A2.900 2.900 0 015.400 7z"/>',
+  eye: '<path d="M2.600 12S6 5.800 12 5.800 21.400 12 21.400 12 18 18.200 12 18.200 2.600 12 2.600 12z"/><circle cx="12" cy="12" r="2.800"/>',
+  back: '<path d="M14.800 5.600L8.400 12l6.400 6.400"/>', forward: '<path d="M9.200 5.600l6.400 6.400-6.400 6.400"/>',
+  reload: '<path d="M19.600 12a7.600 7.600 0 11-2.300-5.400"/><path d="M19.800 3.600v4.200h-4.200"/>',
+  external: '<path d="M10 5H6.400A1.900 1.900 0 004.500 6.900v10.700a1.900 1.900 0 001.900 1.900h10.700a1.900 1.900 0 001.900-1.900V14M13.600 4.500h5.900v5.900M19 5l-8 8"/>',
+  trash: '<path d="M4.600 7h14.800M9.400 7V4.600h5.200V7M6.600 7l.9 12.600h9L17.400 7M10.300 10.800v5M13.700 10.800v5"/>',
+  undo: '<path d="M8.400 5L4.400 9l4 4"/><path d="M4.600 9h9.600a5 5 0 010 10H9"/>',
+  keyboard: '<rect x="2.600" y="6" width="18.800" height="12" rx="2.600"/><path d="M6.400 10h.1M9.600 10h.1M12.800 10h.1M16 10h.1M8 14h8"/>',
+  clipboard: '<rect x="5.400" y="4.800" width="13.200" height="16" rx="2.600"/><path d="M9.200 4.800V3.200h5.600v1.600M9 11h6M9 15h4"/>',
+  key: '<circle cx="8" cy="15.600" r="4.200"/><path d="M11 12.600l8.400-8.400M16 7.600l2.800 2.800"/>',
+  phone: '<rect x="6.600" y="2.600" width="10.800" height="18.800" rx="2.800"/><path d="M10.800 18.400h2.400"/>',
+  shift: '<path d="M12 4l7.600 8h-4v7H8.400v-7h-4z"/>', backspace: '<path d="M8.400 5.600h11a1.600 1.600 0 011.600 1.600v9.600a1.600 1.600 0 01-1.600 1.600h-11L2.800 12zM11.400 9.400l5 5M16.400 9.400l-5 5"/>',
+  warn: '<path d="M12 3.800l9 15.800H3z"/><path d="M12 10v4.200M12 16.900v.1"/>', hand: '<path d="M8 12V5.600a1.500 1.500 0 013 0V11m0-.8V4.300a1.500 1.500 0 013 0V11m0-5a1.500 1.500 0 013 0v7.600c0 4.200-2 7-6 7-3 0-4.400-1.300-5.900-4L3.600 13c-.8-1.500 1.200-2.700 2.300-1.400L8 14"/>',
+  check: '<path d="M5 12.600l4.600 4.600L19.400 7"/>', sun: '<circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.600 5.600L7 7M17 17l1.400 1.400M18.400 5.600L17 7M7 17l-1.400 1.400"/>',
+  calendar: '<rect x="4" y="5.400" width="16" height="15" rx="3"/><path d="M4 10h16M8.400 3.400v3.400M15.600 3.400v3.400"/>', clock: '<circle cx="12" cy="12" r="8.600"/><path d="M12 7v5l3.400 2"/>',
+  cpu: '<rect x="6.400" y="6.400" width="11.200" height="11.200" rx="2.400"/><path d="M9.600 3v3M14.400 3v3M9.600 18v3M14.400 18v3M3 9.600h3M3 14.400h3M18 9.600h3M18 14.400h3"/>',
+  user: '<circle cx="12" cy="8.400" r="3.800"/><path d="M4.600 20c.7-4 3.600-6 7.400-6s6.700 2 7.400 6"/>', link: '<path d="M10 14a4 4 0 005.700 0l3-3a4 4 0 00-5.700-5.700l-1 1M14 10a4 4 0 00-5.700 0l-3 3a4 4 0 005.700 5.700l1-1"/>',
+  comment: '<path d="M4 6.600A2.600 2.600 0 016.600 4h10.800A2.600 2.600 0 0120 6.600v7.200a2.600 2.600 0 01-2.600 2.600H11L6.600 20v-3.600A2.600 2.600 0 014 13.800z"/>',
+};
+const FILLED = {
+  play: '<path d="M7 4.700v14.600c0 .9 1 1.500 1.800 1l11.300-7.300c.7-.5.7-1.500 0-2L8.800 3.700C8 3.200 7 3.800 7 4.700z"/>',
+  pause: '<rect x="6" y="4.200" width="4.400" height="15.600" rx="1.500"/><rect x="13.600" y="4.200" width="4.400" height="15.600" rx="1.500"/>',
+  heartOn: '<path d="M12 20.600S3.400 15.500 3.400 9.500A4.900 4.900 0 0112 6.500a4.900 4.900 0 018.600 3C20.600 15.500 12 20.600 12 20.600z"/>',
+};
+export const icon = name => FILLED[name]
+  ? `<svg class="ic fill" viewBox="0 0 24 24" aria-hidden="true">${FILLED[name]}</svg>`
+  : `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] || ''}</svg>`;
+
+/* ------------------------------------------------------------------ componentes */
+
+/** Cria um elemento. props: class, text, html, on:{}, data:{}, atributos comuns. */
+export function h(tag, props = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (v == null || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k === 'text') el.textContent = v;
+    else if (k === 'html') el.innerHTML = v;       // só com marcação do próprio sistema
+    else if (k === 'on') for (const [ev, fn] of Object.entries(v)) el.addEventListener(ev, fn);
+    else if (k === 'data') Object.assign(el.dataset, v);
+    else if (k === 'style' && typeof v === 'object') for (const [p, x] of Object.entries(v)) el.style.setProperty(p, x);
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  el.append(...kids.flat().filter(k => k != null && k !== false));
+  if (tag === 'button' && !props.type) el.type = 'button';
+  return el;
+}
+
+export const iconButton = (name, label, onClick, cls = 'icon-btn') =>
+  h('button', { class: cls, html: icon(name), 'aria-label': label, title: label, on: { click: onClick } });
+
+/** Arraste único para dedo, mouse e pinça. Os handlers recebem {id, source, x, y, hand}. */
+export function makeDrag(el, handlers) {
+  el.dataset.drag = '';
+  el.__drag = handlers;
+  el.addEventListener('pointerdown', e => {
+    if (e.button) return;
+    const p = { id: 't' + e.pointerId, source: 'touch', x: e.clientX, y: e.clientY };
+    if (handlers.start(p) === false) return;
+    e.preventDefault(); e.stopPropagation();
+    try { el.setPointerCapture(e.pointerId); } catch { /* ponteiro já solto */ }
+    const move = ev => { if (ev.pointerId === e.pointerId) { p.x = ev.clientX; p.y = ev.clientY; handlers.move?.(p); } };
+    const up = ev => {
+      if (ev.pointerId !== e.pointerId) return;
+      for (const [n, f] of [['pointermove', move], ['pointerup', up], ['pointercancel', up]]) el.removeEventListener(n, f);
+      handlers.end?.(p);
+    };
+    el.addEventListener('pointermove', move); el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
+  });
+  return el;
+}
+
+/** Slider que funciona com a janela inclinada: mede entre dois marcadores projetados. */
+export function slider({ min = 0, max = 1, value = 0, label = '', onInput, onChange, onStart }) {
+  const fill = h('div', { class: 'fillbar' }), buffer = h('div', { class: 'buffer' }), thumb = h('div', { class: 'thumb' });
+  const a = h('span', { class: 'mark a' }), b = h('span', { class: 'mark b' });
+  const el = h('div', { class: 'slider', role: 'slider', tabindex: '0', 'aria-label': label, 'aria-valuemin': min, 'aria-valuemax': max },
+    h('div', { class: 'track' }, buffer, fill, thumb, a, b));
+  const api = {
+    el, dragging: false, max, min,
+    get value() { return value; },
+    set(v, silent = true) {
+      value = clamp(v, api.min, api.max);
+      const k = api.max > api.min ? (value - api.min) / (api.max - api.min) * 100 : 0;
+      fill.style.width = k + '%'; thumb.style.left = k + '%';
+      el.setAttribute('aria-valuenow', Math.round(value * 100) / 100);
+      if (!silent) onInput?.(value);
+    },
+    setMax(m) { api.max = m; el.setAttribute('aria-valuemax', m); },
+    setBuffer(k) { buffer.style.width = clamp(k, 0, 1) * 100 + '%'; },
+  };
+  const at = p => {
+    const A = a.getBoundingClientRect(), B = b.getBoundingClientRect();
+    const dx = B.left - A.left, dy = B.top - A.top, len = dx * dx + dy * dy || 1;
+    const k = clamp(((p.x - A.left) * dx + (p.y - A.top) * dy) / len, 0, 1);
+    api.set(api.min + k * (api.max - api.min), false);
+  };
+  makeDrag(el, {
+    start(p) { api.dragging = true; el.classList.add('dragging'); onStart?.(); at(p); },
+    move: at,
+    end() { api.dragging = false; el.classList.remove('dragging'); onChange?.(value); },
+  });
+  el.addEventListener('keydown', e => {
+    const d = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 }[e.key];
+    if (d) { e.preventDefault(); e.stopPropagation(); api.set(value + d * (api.max - api.min) / 20, false); onChange?.(value); }
+  });
+  api.set(value);
+  return api;
+}
+
+export function toggle(on, label, onChange) {
+  const el = h('button', { class: 'toggle' + (on ? ' on' : ''), role: 'switch', 'aria-checked': String(on), 'aria-label': label }, h('i'));
+  el.addEventListener('click', () => { on = !on; el.classList.toggle('on', on); el.setAttribute('aria-checked', String(on)); onChange(on); });
+  return el;
+}
+
+export function segmented(options, value, onChange) {
+  const el = h('div', { class: 'seg', role: 'group' });
+  const set = v => { value = v; for (const b of el.children) { b.classList.toggle('on', b.dataset.v === String(v)); b.setAttribute('aria-pressed', b.dataset.v === String(v)); } };
+  for (const [v, label] of options) el.append(h('button', { text: label, data: { v }, on: { click: () => { if (String(value) !== String(v)) { set(v); onChange(v); } } } }));
+  el.setValue = set; set(value);
+  return el;
+}
+
+/* ------------------------------------------------------------------ painel espacial */
+
+export class SpatialPanel {
+  constructor(sys, el, { tilt = 0, lambda = 12 } = {}) {
+    this.sys = sys; this.el = el; this.tilt = tilt; this.lambda = lambda;
+    this.object = new CSS3DObject(el);
+    this.now = { yaw: 0, pitch: 0, dist: 2, scale: .84 };
+    this.goal = { yaw: 0, pitch: 0, dist: 2, scale: 1 };
+    this.shown = false; this.object.visible = false;
+    this._e = new THREE.Euler(0, 0, 0, 'YXZ');
+    sys.cssScene.add(this.object);
+  }
+  place(goal, instant) {
+    Object.assign(this.goal, goal);
+    this.goal.yaw = this.now.yaw + wrapPi(this.goal.yaw - this.now.yaw);     // caminho mais curto
+    if (instant) Object.assign(this.now, this.goal);
+  }
+  show(on, instant = false) {
+    if (on === this.shown) return;
+    this.shown = on;
+    clearTimeout(this._t);
+    if (on) {
+      this.object.visible = true;
+      this.el.classList.add('fading');
+      if (!instant) this.now.scale = .84;
+      requestAnimationFrame(() => requestAnimationFrame(() => this.shown && this.el.classList.remove('fading')));
+      this.goal.scale = 1;
+    } else {
+      this.el.classList.add('fading');
+      this.goal.scale = .86;
+      this._t = setTimeout(() => { this.object.visible = false; }, instant ? 0 : 270);
+    }
+  }
+  update(dt) {
+    if (!this.object.visible) return;
+    const n = this.now, g = this.goal, eye = this.sys.camera.position;
+    for (const k in g) n[k] = damp(n[k], g[k], this.lambda, dt);
+    const cp = Math.cos(n.pitch);
+    this.object.position.set(eye.x - Math.sin(n.yaw) * cp * n.dist, eye.y + Math.sin(n.pitch) * n.dist, eye.z - Math.cos(n.yaw) * cp * n.dist);
+    this.object.quaternion.setFromEuler(this._e.set(n.pitch - this.tilt, n.yaw, 0));
+    this.object.scale.setScalar(PX * n.scale);
+  }
+  dispose() { clearTimeout(this._t); this.sys.cssScene.remove(this.object); this.el.remove(); }
+}
+
+/* ------------------------------------------------------------------ janelas */
+
+class SpatialWindow {
+  constructor(wm, opts) {
+    Object.assign(this, { wm, id: opts.id, title: opts.title, opts });
+    this.moved = false; this.resized = false; this.minimized = false; this.theater = false;
+    this.stage = h('div', { class: 'win-stage' });
+    this.el = h('section', { class: 'win', data: { app: opts.id }, role: 'dialog', 'aria-label': opts.title }, this.stage);
+    this.stage.append(...[].concat(opts.content));
+
+    const grab = h('div', { class: 'win-grab', 'aria-label': 'Arrastar janela' }, h('i'));
+    const size = h('button', { class: 'wb', html: icon('resize'), 'aria-label': 'Redimensionar' });
+    this.bar = h('div', { class: 'win-bar' },
+      h('button', { class: 'wb', html: icon('minus'), 'aria-label': 'Minimizar', on: { click: () => this.minimize() } }),
+      grab,
+      opts.resizable === false ? null : size,
+      h('button', { class: 'wb close', html: icon('close'), 'aria-label': 'Fechar', on: { click: () => this.close() } }));
+    this.el.append(this.bar);
+    this.panel = new SpatialPanel(wm.sys, this.el);
+    this.applySize();
+    makeDrag(grab, this.#dragHandlers());
+    makeDrag(size, this.#resizeHandlers());
+    this.el.addEventListener('pointerdown', () => wm.focus(this), true);
+  }
+
+  applySize(size) {
+    const s = size || this.size || this.opts.size(this.wm.sys.view.portrait);
+    this.w = s.w; this.h = s.h;
+    this.el.style.width = s.w + 'px'; this.el.style.height = s.h + 'px';
+    this.opts.onResize?.(s.w, s.h);
+  }
+
+  #dragHandlers() {
+    const sys = this.wm.sys;
+    let off;
+    return {
+      start: p => {
+        const a = sys.anglesAt(p.x, p.y), g = this.panel.now;
+        off = { yaw: wrapPi(g.yaw - a.yaw), pitch: g.pitch - a.pitch, dist: g.dist, depth: p.hand?.depth };
+        this.el.classList.add('dragging'); this.panel.lambda = 26; this.wm.focus(this); sys.sound.play('grab');
+      },
+      move: p => {
+        const a = sys.anglesAt(p.x, p.y);
+        const goal = { yaw: a.yaw + off.yaw, pitch: clamp(a.pitch + off.pitch, -1.2, 1.2) };
+        // Aproximar ou afastar a mão traz ou empurra a janela.
+        if (off.depth) goal.dist = clamp(off.dist * Math.pow(p.hand.depth / off.depth, 1.5), this.wm.R * .45, this.wm.R * 2.4);
+        this.panel.place(goal); this.moved = true;
+      },
+      end: () => { this.el.classList.remove('dragging'); this.panel.lambda = 12; sys.sound.play('release'); },
+    };
+  }
+
+  #resizeHandlers() {
+    const sys = this.wm.sys;
+    let s0;
+    return {
+      start: p => { s0 = { x: p.x, y: p.y, w: this.w, h: this.h }; sys.sound.play('grab'); this.wm.focus(this); },
+      move: p => {
+        const [dx, dy] = sys.unroll(p.x - s0.x, p.y - s0.y), k = 1 / this.wm.scale, o = this.opts;
+        this.resized = true;
+        // A janela cresce a partir do centro, por isso o fator 2.
+        this.size = { w: Math.round(clamp(s0.w + dx * k * 2, o.minW || 460, o.maxW || 1500)), h: Math.round(clamp(s0.h + dy * k * 2, o.minH || 340, o.maxH || 1000)) };
+        this.applySize();
+      },
+      end: () => sys.sound.play('release'),
+    };
+  }
+
+  focus() { this.wm.focus(this); }
+  minimize() {
+    if (this.minimized) return;
+    this.minimized = true; this.panel.show(false); this.opts.onMinimize?.();
+    this.wm.sys.sound.play('close'); this.wm.arrange(); this.wm.changed();
+  }
+  restore() {
+    this.minimized = false; this.moved = false;
+    this.wm.makeRoom(this); this.wm.bringToCenter(this);
+    this.panel.show(true); this.opts.onRestore?.(); this.wm.sys.sound.play('open'); this.wm.changed();
+  }
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    if (this.theater) this.wm.sys.setTheater(null);
+    this.opts.onClose?.();
+    this.panel.show(false);
+    this.wm.sys.sound.play('close');
+    this.wm.list = this.wm.list.filter(w => w !== this);
+    setTimeout(() => this.panel.dispose(), 290);
+    this.wm.arrange(); this.wm.changed();
+  }
+}
+
+export class WindowManager {
+  constructor(sys) {
+    this.sys = sys;
+    this.list = [];              // mais recente primeiro
+    this.R = 2; this.scale = .5; this.hidden = false; this.baseYaw = 0; this.basePitch = 0;
+    this.onchange = null;
+  }
+  changed() { this.onchange?.(); }
+  get(id) { return this.list.find(w => w.id === id); }
+  get visible() { return this.list.filter(w => !w.minimized); }
+
+  open(opts) {
+    this.sys.windowOpened?.();
+    const old = this.get(opts.id);
+    if (old) { old.minimized ? old.restore() : (old.moved = false, this.bringToCenter(old)); return old; }
+    const win = new SpatialWindow(this, opts);
+    this.makeRoom(win);
+    this.list.unshift(win);
+    this.arrange();
+    Object.assign(win.panel.now, win.panel.goal, { scale: .84 });
+    win.panel.show(!this.hidden);
+    this.focus(win); this.sys.sound.play('open'); this.changed();
+    return win;
+  }
+
+  /** Com 3 janelas abertas, a mais antiga vai para a Dock. */
+  makeRoom(except) {
+    const others = this.visible.filter(w => w !== except);
+    while (others.length >= MAX_WINDOWS) { const w = others.pop(); w.minimized = true; w.panel.show(false); w.opts.onMinimize?.(); }
+  }
+  bringToCenter(win) {
+    this.list = [win, ...this.list.filter(w => w !== win)];
+    this.arrange(); this.focus(win); this.changed();
+  }
+  focus(win) {
+    if (this.focused === win && win.el.classList.contains('focus')) return;
+    this.focused = win;
+    for (const w of this.list) w.el.classList.toggle('focus', w === win);
+    this.arrange();
+  }
+
+  /** Distância em que uma janela padrão cabe na tela, seja qual for o campo de visão. */
+  relayout() {
+    const { W, H, f, portrait } = this.sys.view;
+    const base = portrait ? { w: 580, h: 820 } : { w: 1000, h: 560 };
+    const top = (this.sys.view.top || 0) + 58;                                       // abaixo do botão de menu
+    const room = portrait ? H - top - (this.sys.view.tight ? 14 : 220 * W * .92 / 580 + H * .035 + 8) : H * .87;
+    const s = Math.min(W * (portrait ? .92 : .95) / base.w, room / (base.h + 66), 1.1);
+    this.R = f * PX / s; this.scale = s;
+    // Centro do conjunto janela + barra; em retrato sobe para dar lugar à Dock.
+    this.lift = portrait ? this.#hang(top, base.h * s / 2) : Math.atan(33 * s / f);
+    for (const w of this.list) if (!w.resized && !w.theater) w.applySize();
+    this.arrange();
+  }
+
+  /** Ângulo que encosta a borda de cima de um painel (meia altura em px) na linha `top` da tela. */
+  #hang(top, half) { const { H, f } = this.sys.view; return Math.atan((H / 2 - top) / f) - Math.atan(half / f); }
+
+  arrange() {
+    const step = 2 * Math.atan((this.sys.view.portrait ? 580 : 1000) * PX / 2 / this.R) + .1;
+    const slots = [0, -step, step];           // centro, direita, esquerda
+    let i = 0;
+    const { H } = this.sys.view;
+    for (const w of this.visible) {
+      if (w.theater || w.moved) { if (!w.opts.anchor) i++; continue; }
+      if (w.opts.anchor === 'top') {           // paletas de ferramentas: no alto, sem ocupar vaga no arco
+        const { top = 0, portrait } = this.sys.view, lift = this.#hang(portrait ? top + 58 : H * .04, w.h * this.scale / 1.8);
+        w.panel.place({ yaw: this.baseYaw, pitch: this.basePitch + lift, dist: this.R * (portrait ? 1.04 : .9) });
+        continue;
+      }
+      const slot = slots[i++] ?? 0;
+      const near = w === this.focused && this.visible.length > 1 ? .965 : 1;
+      w.panel.place({ yaw: this.baseYaw + slot, pitch: this.basePitch + this.lift, dist: this.R * near });
+    }
+  }
+
+  /** Traz tudo de volta para a frente do usuário. */
+  recenter(yaw, pitch) {
+    this.baseYaw = yaw; this.basePitch = pitch;
+    for (const w of this.list) w.moved = false;
+    this.arrange();
+    const t = this.list.find(w => w.theater);
+    if (t) this.fitTheater(t);
+  }
+
+  setHidden(on) {
+    this.hidden = on;
+    for (const w of this.visible) w.panel.show(!on);
+  }
+
+  setTheater(win, on) {
+    win.theater = on; win.el.classList.toggle('theater', on);
+    for (const w of this.visible) if (w !== win) w.panel.show(!on);
+    if (on) this.fitTheater(win);
+    else { win.applySize(); win.moved = false; this.arrange(); }
+  }
+  fitTheater(win) {
+    const { W, H, f, portrait } = this.sys.view;
+    const w = portrait ? 620 : 1180, hh = win.opts.theaterHeight?.(w) ?? w * 9 / 16 + 116;
+    win.applySize({ w, h: hh });
+    const s = Math.min(W * .99 / w, H * .98 / hh);
+    win.panel.place({ yaw: this.baseYaw, pitch: this.basePitch, dist: f * PX / s });
+  }
+
+  update(dt) { for (const w of this.list) w.panel.update(dt); }
+}
+
+/* ------------------------------------------------------------------ interação */
+
+const TAPPABLE = 'button, a[href], a[data-tap], [data-tap], input, label, [data-drag]';
+
+export class InteractionManager {
+  constructor(sys) {
+    this.sys = sys;
+    this.ptr = { left: this.#pointer('left'), right: this.#pointer('right') };
+    this.momentum = [];
+    this.tick = 0;
+    this.#bindTouch();
+  }
+  #pointer(id) { return { id, source: 'hand', x: 0, y: 0, down: false, hover: null, ray: new THREE.Ray() }; }
+
+  update(dt) {
+    this.tick++;
+    const { hands, state } = this.sys;
+    for (const hand of hands.hands) {
+      const p = this.ptr[hand.side];
+      p.hand = hand; p.x = hand.cursor.x; p.y = hand.cursor.y;
+      const events = hand.events.splice(0);
+      if (state.gameCapture) { this.#release(p, true); this.#setHover(p, null); hand.hold = 0; hand.pointing = false; this.sys.arena?.handEvents(hand, events); continue; }
+      hand.pointing = true;
+      if (hand.visible) this.#hover(p, hand);
+      for (const ev of events) {
+        if (ev === 'appear') this.sys.sound.play('handOn');
+        else if (ev === 'vanish') { this.#setHover(p, null); this.sys.sound.play('handOff'); }
+        else if (ev === 'pinchstart') this.#down(p);
+        else if (ev === 'pinchend') this.#release(p, false);
+        else if (ev === 'pinchcancel') this.#release(p, true);
+        else if (ev === 'palm') this.sys.toggleMenu();
+      }
+      if (p.down) this.#move(p, dt);
+    }
+    for (const ev of hands.pairEvents.splice(0)) {
+      if (state.gameCapture) { if (ev === 'join') this.sys.arena?.reload(); }
+      else if (ev === 'doubletap') this.sys.toggleMode();
+    }
+    this.#inertia(dt);
+  }
+
+  #hover(p, hand) {
+    if (p.down) return;
+    if ((this.tick + (hand.side === 'left' ? 1 : 0)) % 2) return;     // um teste a cada dois quadros por mão
+    const el = document.elementFromPoint(p.x, p.y);
+    this.#setHover(p, el?.closest?.(TAPPABLE));
+    const panel = el?.closest?.('#spatial');
+    hand.hitDist = panel ? this.sys.wm.R * .97 : 2;
+    if (!panel) { this.sys.rayFrom(p.x, p.y, p.ray); const d = this.sys.worldApp?.hover?.(p); if (d) hand.hitDist = d; }
+  }
+  #setHover(p, el) {
+    if (p.hover === el) return;
+    p.hover?.classList.remove('hover');
+    p.hover = el || null;
+    if (p.hand) p.hand.hot = !!el;
+    if (el) { el.classList.add('hover'); this.sys.sound.play('hover'); }
+  }
+
+  #down(p) {
+    const el = document.elementFromPoint(p.x, p.y);
+    Object.assign(p, { down: true, t0: performance.now(), sx: p.x, sy: p.y, lx: p.x, ly: p.y, moved: false, held: false, drag: null, world: false, scroll: null, target: el, vx: 0, vy: 0 });
+    this.momentum = this.momentum.filter(m => !m.el.contains(el));
+    const win = el?.closest?.('.win');
+    if (win) this.sys.wm.focus(this.sys.wm.list.find(w => w.el === win) || this.sys.wm.focused);
+
+    const drag = el?.closest?.('[data-drag]');
+    if (drag?.__drag) { if (drag.__drag.start(p) !== false) p.drag = drag.__drag; return; }
+    if (el === this.sys.worldCanvas || !el) {
+      this.sys.rayFrom(p.x, p.y, p.ray);
+      p.world = !!this.sys.worldApp?.down(p);
+      if (p.world) return;
+    }
+    p.tap = el?.closest?.(TAPPABLE);
+    p.tap?.classList.add('pressed');
+    if (p.tap) this.sys.sound.play('press');
+    p.repeat = p.tap?.dataset.repeat != null;
+  }
+
+  #move(p, dt) {
+    const hand = p.hand;
+    if (p.drag) { p.drag.move?.(p); return; }
+    if (p.world) { this.sys.rayFrom(p.x, p.y, p.ray); this.sys.worldApp?.move?.(p, dt); return; }
+    const age = (performance.now() - p.t0) / 1000;
+    const dx = p.x - p.sx, dy = p.y - p.sy;
+    if (!p.moved && Math.hypot(dx, dy) > 12) {
+      p.moved = true; hand.hold = 0;
+      p.tap?.classList.remove('pressed');
+      const [ex, ey] = this.sys.unroll(dx, dy);
+      p.scroll = findScroller(p.target, Math.abs(ex) > Math.abs(ey));
+      p.lx = p.x; p.ly = p.y;
+    }
+    if (p.scroll) {
+      const [ex, ey] = this.sys.unroll(p.x - p.lx, p.y - p.ly);
+      const k = p.target.closest('#spatial') ? 1 / this.sys.wm.scale : 1;
+      const d = p.scroll.horizontal ? ex * k : ey * k;
+      if (p.scroll.horizontal) p.scroll.el.scrollLeft -= d; else p.scroll.el.scrollTop -= d;
+      p.vy += (d / Math.max(dt, .008) - p.vy) * .3;
+      p.lx = p.x; p.ly = p.y;
+      return;
+    }
+    if (p.moved || p.held) return;
+    if (p.repeat) { if (age > .45 && performance.now() - (p.lastRepeat || 0) > 70) { p.lastRepeat = performance.now(); this.#click(p); p.repeated = true; } return; }
+    hand.hold = clamp((age - .3) / (HOLD_MENU_S - .3), 0, 1);
+    if (age >= HOLD_MENU_S) { p.held = true; hand.hold = 0; p.tap?.classList.remove('pressed'); this.sys.toggleMenu(); }
+  }
+
+  #release(p, cancelled) {
+    if (!p.down) return;
+    p.down = false;
+    if (p.hand) p.hand.hold = 0;
+    p.tap?.classList.remove('pressed');
+    if (p.drag) { p.drag.end?.(p); return; }
+    if (p.world) { this.sys.worldApp?.up?.(p); return; }
+    if (p.scroll) { if (Math.abs(p.vy) > 60) this.momentum.push({ ...p.scroll, v: p.vy }); return; }
+    if (cancelled || p.moved || p.held || p.repeated) { p.repeated = false; return; }
+    this.#click(p);
+  }
+
+  #click(p) {
+    const t = p.target;
+    if (!t?.isConnected) return;
+    if (t.tagName === 'IFRAME') { t.dispatchEvent(new CustomEvent('handtap', { bubbles: true })); return; }
+    if (t.closest('[data-touch-only]')) { this.sys.toast('Toque com o dedo', 'O iOS só libera este campo com um toque real na tela.', 'phone'); return; }
+    if (p.tap) this.sys.sound.play(p.tap.classList.contains('key') ? 'key' : 'click');
+    t.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window, clientX: p.sx, clientY: p.sy }));
+  }
+
+  #inertia(dt) {
+    for (const m of this.momentum) {
+      if (m.horizontal) m.el.scrollLeft -= m.v * dt; else m.el.scrollTop -= m.v * dt;
+      m.v *= Math.exp(-3.6 * dt);
+    }
+    this.momentum = this.momentum.filter(m => Math.abs(m.v) > 20 && m.el.isConnected);
+  }
+
+  /** Modo híbrido: o DOM já recebe toques nativos; aqui tratamos som e o fundo 3D. */
+  #bindTouch() {
+    const { sys } = this, canvas = sys.worldCanvas, touches = new Map();
+    let pinch0 = null, lastTap = 0;
+    document.addEventListener('click', e => {
+      if (e.isTrusted && !sys.state.gameCapture) {
+        const t = e.target.closest?.(TAPPABLE);
+        if (t) sys.sound.play(t.classList.contains('key') ? 'key' : 'click');
+      }
+    }, true);
+    for (const ev of ['gesturestart', 'dblclick', 'contextmenu']) document.addEventListener(ev, e => e.preventDefault(), { passive: false });
+
+    canvas.addEventListener('pointerdown', e => {
+      const p = { id: 't' + e.pointerId, source: 'touch', x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, lx: e.clientX, ly: e.clientY, t0: performance.now(), button: e.button, ray: new THREE.Ray() };
+      touches.set(e.pointerId, p);
+      try { canvas.setPointerCapture(e.pointerId); } catch { /* sem captura */ }
+      sys.rayFrom(p.x, p.y, p.ray);
+      p.world = e.button === 0 && !!sys.worldApp?.down(p);
+      if (touches.size === 2 && !p.world) {
+        const [a, b] = [...touches.values()], w = sys.wm.focused;
+        if (w && !a.world) pinch0 = { d: Math.hypot(a.x - b.x, a.y - b.y), dist: w.panel.goal.dist, w };
+      }
+    });
+    canvas.addEventListener('pointermove', e => {
+      const p = touches.get(e.pointerId);
+      if (!p) { if (e.pointerType === 'mouse') sys.worldApp?.mouse?.(e.clientX, e.clientY); return; }
+      p.x = e.clientX; p.y = e.clientY;
+      if (p.world) { sys.rayFrom(p.x, p.y, p.ray); sys.worldApp?.move?.(p, .016); return; }
+      if (pinch0 && touches.size === 2) {
+        const [a, b] = [...touches.values()], d = Math.hypot(a.x - b.x, a.y - b.y);
+        pinch0.w.moved = true;
+        pinch0.w.panel.place({ dist: clamp(pinch0.dist * pinch0.d / Math.max(20, d), sys.wm.R * .45, sys.wm.R * 2.4) });
+        return;
+      }
+      sys.gyro.addLook((p.x - p.lx) / sys.view.f, (p.y - p.ly) / sys.view.f);
+      p.lx = p.x; p.ly = p.y;
+    });
+    const up = e => {
+      const p = touches.get(e.pointerId);
+      if (!p) return;
+      touches.delete(e.pointerId);
+      if (touches.size < 2) pinch0 = null;
+      if (p.world) { sys.worldApp?.up?.(p); return; }
+      const now = performance.now();
+      if (now - p.t0 < 260 && Math.hypot(p.x - p.sx, p.y - p.sy) < 10 && !sys.state.game) {
+        if (now - lastTap < 380) { lastTap = 0; sys.toggleMode(); } else lastTap = now;
+      }
+    };
+    canvas.addEventListener('pointerup', up); canvas.addEventListener('pointercancel', up);
+  }
+}
+
+function findScroller(el, horizontal) {
+  for (let e = el; e && e !== document.body; e = e.parentElement) {
+    const cs = getComputedStyle(e);
+    if (horizontal && e.scrollWidth > e.clientWidth + 2 && /auto|scroll/.test(cs.overflowX)) return { el: e, horizontal: true };
+    if (!horizontal && e.scrollHeight > e.clientHeight + 2 && /auto|scroll/.test(cs.overflowY)) return { el: e, horizontal: false };
+  }
+  return null;
+}
