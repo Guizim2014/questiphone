@@ -13,8 +13,10 @@ import * as THREE from 'three';
 const LIB = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0';
 const MODEL = 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
 
-export const PINCH_ON = .28;
-export const PINCH_OFF = .42;
+/** Distância entre as polpas do polegar e do indicador, em palmas. */
+export const PINCH_ON = .30;
+export const PINCH_OFF = .44;
+const PINCH_SOFT = .39;            // fecha aqui só se o movimento de pinça for claro
 const HOLD_MENU_S = 1.2;
 const PALM_MENU_S = .8;
 const LOST_GRACE_MS = 260;
@@ -217,6 +219,22 @@ class HandEngine {
 /* ------------------------------------------------------------------ mão */
 
 const dist3 = (a, i, j) => Math.hypot(a[i * 3] - a[j * 3], a[i * 3 + 1] - a[j * 3 + 1], a[i * 3 + 2] - a[j * 3 + 2]);
+/** Menor distância entre os segmentos a–b e c–d (índices de pontos). dims = 2 ignora a profundidade. */
+function segGap(p, a, b, c, d, dims = 3) {
+  const P = (i, k) => (k < dims ? p[i * 3 + k] : 0);
+  let uu = 0, vv = 0, uv = 0, uw = 0, vw = 0;
+  const u = [0, 0, 0], v = [0, 0, 0], w = [0, 0, 0];
+  for (let k = 0; k < 3; k++) {
+    u[k] = P(b, k) - P(a, k); v[k] = P(d, k) - P(c, k); w[k] = P(a, k) - P(c, k);
+    uu += u[k] * u[k]; vv += v[k] * v[k]; uv += u[k] * v[k]; uw += u[k] * w[k]; vw += v[k] * w[k];
+  }
+  uu ||= 1e-9; vv ||= 1e-9;
+  const D = uu * vv - uv * uv;
+  let s = D > 1e-9 * uu * vv ? clamp((uv * vw - vv * uw) / D, 0, 1) : 1;
+  const t = clamp((uv * s + vw) / vv, 0, 1);
+  s = clamp((uv * t - uw) / uu, 0, 1);
+  return Math.hypot(...w.map((x, k) => x + s * u[k] - t * v[k]));
+}
 const dist2 = (a, i, b, j) => Math.hypot(a[i * 3] - b[j * 3], a[i * 3 + 1] - b[j * 3 + 1]);
 
 export class HandState {
@@ -233,7 +251,7 @@ export class HandState {
     this.fCursor = new OneEuroBank(2, 1.0, 11);
     this.depth = .45; this.palm = .15;
 
-    this.ratio = 1; this.strength = 0; this.pinching = false; this._pinchVotes = 0;
+    this.ratio = 1; this.strength = 0; this.pinching = false; this._pinchVotes = 0; this.fall = 0; this.closest = 1; this.rate = 25;
     this.open = false; this.fist = false; this.gun = false; this.hammer = false; this.trigger = false;
     this.palmFacing = 0; this.palmTime = 0; this.palmLatched = false;
     this.cursor = { x: 0, y: 0 }; this.hist = []; this.offset = { x: 0, y: 0 }; this.lock = null;
@@ -254,7 +272,7 @@ export class HandState {
       const w = wl?.[i] ?? lm[i];
       this.worldIn[i * 3] = w.x; this.worldIn[i * 3 + 1] = w.y; this.worldIn[i * 3 + 2] = w.z;
     }
-    if (appeared) { this.fImage.reset(); this.fWorld.reset(); this.fCursor.reset(); this.hist.length = 0; this.lock = null; this.dirAvg = null; this._pinchVotes = 0; }
+    if (appeared) { this.fImage.reset(); this.fWorld.reset(); this.fCursor.reset(); this.hist.length = 0; this.lock = null; this.dirAvg = null; this._pinchVotes = 0; this.ratio = 1; this.fall = 0; this._gt = undefined; }
     this.fImage.filter(this.imageIn, t / 1000, this.pts);
     this.fWorld.filter(this.worldIn, t / 1000, this.world);
     if (appeared) { this.shown.set(this.pts); this.offset.x = this.offset.y = 0; }
@@ -269,10 +287,18 @@ export class HandState {
     this.palm = Math.max(dist3(p, 0, 9), 1.45 * dist3(p, 5, 17), .02);
     const wp = Math.max(dist3(w, 0, 9), 1.45 * dist3(w, 5, 17), .02);
 
-    // As coordenadas do mundo não sofrem com perspectiva; as da imagem têm menos ruído na ponta dos dedos.
-    const ratio = .55 * dist3(w, 4, 8) / wp + .45 * dist3(p, 4, 8) / this.palm;
-    this.ratio += (ratio - this.ratio) * (ratio < this.ratio ? .8 : .65);
-    this.strength = clamp((.78 - this.ratio) / (.78 - PINCH_ON), 0, 1);
+    // Quem pinça encosta as polpas, não as pontas: mede entre as últimas falanges inteiras.
+    // A imagem é precisa mas não vê profundidade; o modelo 3D vê, com mais ruído. Dedos afastados
+    // na imagem nunca são pinça; juntos na imagem, o 3D decide se um só passa na frente do outro.
+    const flat = segGap(p, 3, 4, 7, 8, 2) / this.palm, deep = segGap(w, 3, 4, 7, 8) / wp;
+    const tips = .5 * dist3(w, 4, 8) / wp + .5 * dist2(p, 4, p, 8) / this.palm;
+    const ratio = Math.max(flat, .5 * flat + .36 * deep + .14 * tips);
+    const step = clamp((t - (this._gt ?? t - 40)) / 1000, .01, .2); this._gt = t;
+    this.rate += (1 / step - this.rate) * .1;
+    const before = this.ratio;
+    this.ratio += (ratio - this.ratio) * (ratio < this.ratio ? .85 : .7);
+    this.fall = Math.max(this.fall * Math.exp(-step * 7), (before - this.ratio) / step);     // velocidade recente de fechamento, em palmas/s
+    this.strength = clamp((.72 - this.ratio) / (.72 - PINCH_ON), 0, 1);
 
     const ext = (tip, pip) => dist3(w, tip, 0) > dist3(w, pip, 0) * 1.12;
     const curl = (tip, pip) => dist3(w, tip, 0) < dist3(w, pip, 0) * 1.04;
@@ -282,13 +308,18 @@ export class HandState {
     this.fist = dist3(w, 8, 5) / wp < .34 && curled >= 2;
     this.open = index && extended === 3 && this.ratio > .55;
 
-    // Histerese: fecha abaixo de .28 e só abre acima de .42, com confirmação em 2 leituras.
+    // Fecha encostando, ou num movimento de pinça que parou quase encostado (cada mão mede um pouco diferente).
+    // Solta em relação ao ponto mais fechado daquela pinça, para não escapar no meio de um arraste.
+    const confirm = this.rate < 15 ? 1 : 2;            // detector lento: uma leitura já basta
     if (!this.pinching) {
-      this._pinchVotes = this.ratio < PINCH_ON && !this.fist ? this._pinchVotes + 1 : 0;
-      if (this._pinchVotes >= 2 || (this._pinchVotes && this.ratio < .2)) this.#setPinch(true, t);
+      const stopped = before - this.ratio < .02 && this.ratio < PINCH_SOFT && this.fall > 1.3;
+      this._pinchVotes = (this.ratio < PINCH_ON || stopped) && !this.fist ? this._pinchVotes + 1 : 0;
+      if (this._pinchVotes >= confirm || (this._pinchVotes && this.ratio < .16)) { this.closest = this.ratio; this.#setPinch(true, t); }
     } else {
-      this._pinchVotes = this.ratio > PINCH_OFF ? this._pinchVotes + 1 : 0;
-      if (this._pinchVotes >= 2 || this.ratio > .6) this.#setPinch(false, t);
+      this.closest = Math.min(this.closest, this.ratio);
+      const off = clamp(this.closest + .17, .38, PINCH_OFF + .06);
+      this._pinchVotes = this.ratio > off ? this._pinchVotes + 1 : 0;
+      if (this._pinchVotes >= confirm || this.ratio > .6) this.#setPinch(false, t);
     }
 
     // Arminha: indicador esticado, demais dedos fechados. O polegar é o cão do gatilho.
@@ -317,18 +348,19 @@ export class HandState {
     // Recarga: apontar a mão para baixo ou girar o punho rápido.
     let dx = (p[15] + p[27]) / 2 - p[0], dy = (p[16] + p[28]) / 2 - p[1];
     const len = Math.hypot(dx, dy) || 1e-4; dx /= len; dy /= len;
-    const flat = len / this.palm;                       // baixo quando a mão aponta para a frente
+    const spread = len / this.palm;                     // baixo quando a mão aponta para a frente
     this.dirAvg ??= { x: dx, y: dy };
     const turn = Math.abs(Math.atan2(this.dirAvg.x * dy - this.dirAvg.y * dx, this.dirAvg.x * dx + this.dirAvg.y * dy));
     this.dirAvg.x += (dx - this.dirAvg.x) * .16; this.dirAvg.y += (dy - this.dirAvg.y) * .16;
-    if (flat > .5 && (dy > .4 || turn > .95) && t > this.reloadAt) { this.reloadAt = t + 1100; this.events.push('reload'); }
+    if (spread > .5 && (dy > .4 || turn > .95) && t > this.reloadAt) { this.reloadAt = t + 1100; this.events.push('reload'); }
   }
 
   #setPinch(on, t) {
     this.pinching = on; this._pinchVotes = 0;
     if (on) {
-      // Fechar os dedos puxa a mira: volta para onde ela estava antes do gesto.
-      const past = this.hist.find(h => t - h.t < 170) || this.cursor;
+      // Fechar os dedos puxa a mira: volta para onde ela estava quando eles começaram a fechar.
+      let past = this.cursor;
+      for (let i = this.hist.length - 1; i >= 0 && this.hist[i].t > t - 240; i--) { past = this.hist[i]; if (past.s < .42) break; }
       this.lock = { x: past.x, y: past.y, broken: false, fresh: true };
     } else this.lock = null;
     this.events.push(on ? 'pinchstart' : 'pinchend');
@@ -370,8 +402,8 @@ export class HandState {
     this.fCursor.filter([cx / U, cy / U], now / 1000, this._c ??= new Float32Array(2));
     cx = this._c[0] * U; cy = this._c[1] * U;
 
-    this.hist.push({ x: this.cursor.x, y: this.cursor.y, t: now });
-    while (this.hist.length > 40 || now - this.hist[0]?.t > 260) this.hist.shift();
+    this.hist.push({ x: this.cursor.x, y: this.cursor.y, t: now, s: this.strength });
+    while (this.hist.length > 40 || now - this.hist[0]?.t > 300) this.hist.shift();
 
     const L = this.lock, o = this.offset;
     if (L) {
@@ -386,6 +418,9 @@ export class HandState {
     } else {
       const f = Math.exp(-dt * 9);
       o.x *= f; o.y *= f; cx += o.x; cy += o.y;
+      // Dedos fechando: a mira fica mais pesada, para não fugir do alvo no último instante.
+      const heavy = this.fall > .8 ? clamp((this.strength - .4) / .5, 0, 1) * .8 : 0;
+      if (heavy) { const k = 1 - heavy; cx = this.cursor.x + (cx - this.cursor.x) * k; cy = this.cursor.y + (cy - this.cursor.y) * k; }
     }
     const speed = Math.hypot(cx - this.cursor.x, cy - this.cursor.y) / U / Math.max(dt, .001);
     this.cursor.x = clamp(cx, 1, view.W - 2);

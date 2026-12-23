@@ -420,17 +420,30 @@ export class WindowManager {
 
 const TAPPABLE = 'button, a[href], a[data-tap], [data-tap], input, label, [data-drag]';
 
+const HAND_REACH = 26, FINGER_REACH = 10;       // pixels de tolerância em volta de cada botão
+
 /**
  * Elemento tocável num ponto. Em painéis 3D o navegador às vezes acerta o fundo em vez do botão;
- * nesse caso vale o menor botão do painel cujo retângulo contém o ponto.
+ * nesse caso vale o botão do painel que contém o ponto ou, dentro da tolerância, o mais próximo dele.
+ * keep: botão já destacado, que só perde a vez quando outro está claramente mais perto.
  */
-function pickAt(x, y, el = document.elementFromPoint(x, y)) {
+function pickAt(x, y, { el = document.elementFromPoint(x, y), reach = 0, keep = null } = {}) {
   const direct = el?.closest?.(TAPPABLE);
-  if (direct || !el?.closest?.('#spatial') || el.tagName === 'IFRAME' || el.closest('[data-drag]')) return { el, tap: direct || null };
-  let tap = null, area = Infinity;
-  for (const b of el.querySelectorAll(TAPPABLE)) {
-    const r = b.getBoundingClientRect(), a = r.width * r.height;
-    if (a && a < area && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) { tap = b; area = a; }
+  if (direct || el?.tagName === 'IFRAME' || el?.closest?.('#sheets, #toasts, #native-sheet')) return { el, tap: direct || null };
+  let roots = el?.closest?.('#spatial') ? [el.closest('.dock, .win, .vk') || el] : [];
+  if (!roots.length && reach) roots = [...document.querySelectorAll('#spatial .dock, #spatial .win, #spatial .vk')].filter(r => {
+    if (r.classList.contains('fading') || r.style.display === 'none') return false;
+    const b = r.getBoundingClientRect(); return x > b.left - reach && x < b.right + reach && y > b.top - reach && y < b.bottom + reach;
+  });
+  let tap = null, best = Infinity;
+  for (const root of roots) for (const b of root.querySelectorAll(TAPPABLE)) {
+    const r = b.getBoundingClientRect(); if (!r.width || !r.height) continue;
+    const gap = Math.hypot(Math.max(r.left - x, 0, x - r.right), Math.max(r.top - y, 0, y - r.bottom));
+    if (gap > reach) continue;
+    if (b.closest('[aria-hidden=true], [inert]') || (gap && b.matches('[data-drag]'))) continue;
+    // Dentro de vários, vale o menor; fora de todos, o mais próximo.
+    const score = gap ? gap * 1e4 - (b === keep ? 8e4 : 0) : Math.sqrt(r.width * r.height) - 1e6;
+    if (score < best) { best = score; tap = b; }
   }
   return { el: tap || el, tap };
 }
@@ -475,7 +488,7 @@ export class InteractionManager {
   #hover(p, hand) {
     if (p.down) return;
     if ((this.tick + (hand.side === 'left' ? 1 : 0)) % 2) return;     // um teste a cada dois quadros por mão
-    const { el, tap } = pickAt(p.x, p.y);
+    const { el, tap } = pickAt(p.x, p.y, { reach: HAND_REACH, keep: p.hover });
     this.#setHover(p, tap);
     const panel = el?.closest?.('#spatial');
     hand.hitDist = panel ? this.sys.wm.R * .97 : 2;
@@ -483,14 +496,16 @@ export class InteractionManager {
   }
   #setHover(p, el) {
     if (p.hover === el) return;
-    p.hover?.classList.remove('hover');
+    if (p.hover) { p.hover.classList.remove('hover'); p.lastHover = p.hover; p.hoverEnd = performance.now(); }
     p.hover = el || null;
     if (p.hand) p.hand.hot = !!el;
     if (el) { el.classList.add('hover'); this.sys.sound.play('hover'); }
   }
 
   #down(p) {
-    const { el, tap } = pickAt(p.x, p.y);
+    let { el, tap } = pickAt(p.x, p.y, { reach: HAND_REACH, keep: p.hover });
+    // O que estava destacado quando os dedos fecharam é o que a pessoa quis tocar.
+    if (!tap && p.lastHover?.isConnected && performance.now() - p.hoverEnd < 240 && !this.sys.worldApp) el = tap = p.lastHover;
     Object.assign(p, { down: true, t0: performance.now(), sx: p.x, sy: p.y, lx: p.x, ly: p.y, moved: false, held: false, drag: null, world: false, scroll: null, target: el, vx: 0, vy: 0 });
     this.momentum = this.momentum.filter(m => !m.el.contains(el));
     const win = el?.closest?.('.win');
@@ -581,7 +596,7 @@ export class InteractionManager {
     document.addEventListener('pointerdown', e => {
       clearTimeout(t?.timer); t = null;
       if (!e.isPrimary || e.button !== 0 || this.sys.state.game || !e.target.closest?.('#spatial')) return;
-      const { tap } = pickAt(e.clientX, e.clientY, e.target);
+      const { tap } = pickAt(e.clientX, e.clientY, { el: e.target, reach: FINGER_REACH });
       if (tap && !tap.closest('[data-drag]')) t = { tap, id: e.pointerId, x: e.clientX, y: e.clientY, up: 0, timer: 0 };
     }, true);
     document.addEventListener('pointercancel', () => { t = null; }, true);

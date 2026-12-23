@@ -471,7 +471,9 @@ class HorizonSystem {
   /* ---- tela e campo de visão ---- */
   #listeners() {
     const onResize = () => { this.#viewport(); this.wm.relayout(); this.dock.layout(); if (this.keyboard.isOpen) this.keyboard.layout(); if (this.state.theater) this.wm.fitTheater(this.state.theater); };
-    addEventListener('resize', () => { if (document.activeElement?.tagName !== 'INPUT') onResize(); });
+    const settle = () => { if (document.activeElement?.tagName !== 'INPUT') onResize(); };
+    addEventListener('resize', settle);
+    new ResizeObserver(() => { const b = $('dim').getBoundingClientRect(); if (Math.abs(b.width - this.view.W) > 1 || Math.abs(b.height - this.view.H) > 1) settle(); }).observe($('dim'));
     addEventListener('orientationchange', () => { setTimeout(onResize, 120); setTimeout(onResize, 420); });   // o iOS informa o tamanho antigo por um instante
     document.addEventListener('visibilitychange', async () => {
       if (document.hidden) return;
@@ -493,7 +495,10 @@ class HorizonSystem {
   }
   #viewport() {
     const v = this.view;
-    v.W = innerWidth; v.H = innerHeight; v.portrait = v.H > v.W;
+    // Mede a própria camada: no iOS, innerHeight nem sempre bate com ela quando as barras do navegador
+    // aparecem ou somem, e a mira desenhada ficaria longe do ponto clicado.
+    const box = $('dim').getBoundingClientRect();
+    v.W = Math.round(box.width) || innerWidth; v.H = Math.round(box.height) || innerHeight; v.portrait = v.H > v.W;
     document.documentElement.classList.toggle('portrait', v.portrait);
     v.inset = $('safe').offsetWidth; v.top = $('safe').offsetHeight;     // recortes da tela do iPhone
     v.tight = v.portrait && v.H < 740;                                   // retrato com as barras do Safari: sem espaço para janela e Dock juntas
