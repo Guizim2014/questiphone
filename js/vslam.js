@@ -108,6 +108,7 @@ export class Tracker {
     this.gx = new Float32Array(PATCH * PATCH); this.gy = new Float32Array(PATCH * PATCH);
     this.lens = { cost: new Float64Array(LENS.length), n: 0 };     // custo acumulado de cada foco candidato
     this.lag = { num: 0, den: 0 };             // atraso entre câmera e giroscópio, em segundos
+    this.mask = [];                            // retângulos [x0, y0, x1, y1] com as mãos: nada ali pertence à sala
     this.floorMode = false;                    // o guia está pedindo para mostrar o chão
     this.stats = { tracked: 0, inliers: 0, tried: 0, ms: 0 };
   }
@@ -128,6 +129,8 @@ export class Tracker {
     o[0] = R[0] * x + R[1] * y - R[2]; o[1] = R[3] * x + R[4] * y - R[5]; o[2] = R[6] * x + R[7] * y - R[8];
     return o;
   }
+
+  #masked(u, v) { for (const m of this.mask) if (u > m[0] && v > m[1] && u < m[2] && v < m[3]) return true; return false; }
 
   /* ---- comparação de recortes ---- */
   /** Recorta a vizinhança do ponto nos três níveis, junto com a pose de onde foi vista. */
@@ -350,6 +353,7 @@ export class Tracker {
     const o = new Float64Array(3);
     for (const ob of obs) if (ob.pt.mature && this.project(ob.pt.X, R, p, o)) ob.pt.rho_c = 1 / o[2];
     for (const c of detect(pyr[0], cell, taken, 420, limit)) {
+      if (this.#masked(c.x, c.y)) continue;
       const g = this.#guess(c.x, c.y, R, p, obs), n = this.ray(c.x, c.y, R);
       const pt = { id: this.nextId++, a: Float64Array.from(p), n, rho: 1 / g.z, var: (g.s / g.z) ** 2, X: new Float64Array(3), obs: 1, miss: 0, mature: false, sx: .02, floor: !!g.floor, seen: this.frame, born: this.frame, score: c.s, kf: 0 };
       this.#place(pt); this.#setRef(pt, pyr, c.x, c.y, R, p); this.points.push(pt); obs.push({ pt, u: c.x, v: c.y, ok: true, m: 0, fresh: true });
@@ -400,7 +404,7 @@ export class Tracker {
     if (!fine) {
       this.lost++; this.good = 0; for (let k = 0; k < 3; k++) this.v[k] *= .5;
       this.R = Rp;
-      if (this.lost > 12) this.state = 'lost';
+      if (this.lost > 14) { this.state = 'lost'; this.lostAt = t; }
       S.ms = now() - t0; return this.#result();
     }
     this.lost = 0; this.good++;
@@ -435,7 +439,7 @@ export class Tracker {
     const o = this._ov ??= new Float64Array(3), list = [], { w, h } = this;
     for (const pt of this.points) {
       if (!this.project(pt.X, R, p, o)) continue;
-      const u = o[0], v = o[1]; if (u < 8 || v < 8 || u > w - 9 || v > h - 9) continue;
+      const u = o[0], v = o[1]; if (u < 8 || v < 8 || u > w - 9 || v > h - 9 || this.#masked(u, v)) continue;
       const rf = pt.ref, ax = pt.X[0] - p[0], ay = pt.X[1] - p[1], az = pt.X[2] - p[2], bx = pt.X[0] - rf.p[0], by = pt.X[1] - rf.p[1], bz = pt.X[2] - rf.p[2];
       const cos = (ax * bx + ay * by + az * bz) / (Math.hypot(ax, ay, az) * Math.hypot(bx, by, bz) + 1e-9); if (cos < .72) continue;       // visto de outro lado: a textura não confere
       list.push({ pt, u, v, s: (pt.mature ? 3 : 0) + Math.min(3, pt.obs * .12) - pt.miss * .35 + (pt.seen >= this.frame - 2 ? 2.5 : 0) + Math.min(1, pt.score / 6000) + (cos - .72) * 2 });
@@ -660,12 +664,14 @@ export class Tracker {
       let R = Rp;
       if (this.freeYaw) { const d = yawOf(k.R) - yawOf(Rp); R = mul(expSO3(0, d, 0), Rp); }
       const ang = Math.hypot(...logSO3(mulT(k.R, R))); if (ang > 26 * D2R) continue;
-      let s = 0; for (let i = 0; i < th.length; i++) s += th[i] * k.thumb[i];
+      let s = 0; if (k.thumb?.length === th.length) for (let i = 0; i < th.length; i++) s += th[i] * k.thumb[i];
       cand.push({ k, R, s: s - ang * .9 - (this.freeYaw ? 0 : Math.min(.4, Math.hypot(k.p[0] - this.p[0], k.p[2] - this.p[2]) * .08)) });
     }
     cand.sort((a, b) => b.s - a.s);
-    const out = new Float64Array(4), n = 3, start = this._rl = ((this._rl ?? -n) + n) % Math.max(1, Math.min(cand.length, 15));
-    for (const { k, R } of cand.slice(start, start + n)) {
+    // Os dois mais parecidos entram sempre; os outros se revezam, para nenhum lugar ficar de fora.
+    const out = new Float64Array(4), rest = Math.max(1, Math.min(cand.length, 24) - 2), turn = this._rl = ((this._rl ?? -2) + 2) % rest;
+    const pick = [...cand.slice(0, 2), ...cand.slice(2 + turn, 4 + turn)];
+    for (const { k, R } of pick) {
       let p = k.p, Rc = R, sol = null;
       for (let pass = 0; pass < 2; pass++) {
         const obs = [], vis = this.#visible(Rc, p).filter(x => x.pt.mature).slice(0, pass ? 130 : 60);
@@ -703,6 +709,37 @@ export class Tracker {
   rescale(s) {
     const e = pt => { for (let k = 0; k < 3; k++) { pt.X[k] *= s; pt.a[k] *= s; } pt.rho /= s; pt.var /= s * s; pt.sx *= s; for (let k = 0; k < 3; k++) pt.ref.p[k] *= s; };
     this.points.forEach(e); for (const k of this.kfs) for (let i = 0; i < 3; i++) k.p[i] *= s; for (let i = 0; i < 3; i++) { this.p[i] *= s; this.v[i] *= s; }
+  }
+
+  /** O iPhone virou: a imagem trocou de lado. As medidas antigas continuam valendo em relação ao centro. */
+  resize(w, h) {
+    if (w === this.w && h === this.h) return;
+    const du = (w - this.w) / 2, dv = (h - this.h) / 2, f = this.f; Object.assign(this, { w, h, cx: (w - 1) / 2, cy: (h - 1) / 2, f, pyr: null });
+    for (const pt of this.points) { pt.ref.u += du; pt.ref.v += dv; }
+    for (const k of this.kfs) { k.thumb = null; for (const o of k.obs) { o.u += du; o.v += dv; } }
+  }
+
+  /** Só o essencial do mapa, para reconhecer a sala em outro dia. */
+  save() {
+    const pts = this.points.filter(p => p.mature && !p.bad && p.kf > 1).sort((a, b) => b.obs - a.obs).slice(0, 1600), id = new Map(pts.map((p, i) => [p, i])), n = pts.length, G = REF * REF * LEVELS;
+    const img = new Uint8Array(n * G), num = new Float64Array(n * 22), kn = [];
+    pts.forEach((p, i) => { p.ref.d.forEach((d, l) => img.set(d, i * G + l * REF * REF)); num.set([...p.X, ...p.a, p.sx, p.floor ? 1 : 0, p.score, ...p.ref.R, p.ref.u, p.ref.v], i * 22); });
+    const rp = new Float64Array(n * 3); pts.forEach((p, i) => rp.set(p.ref.p, i * 3));
+    for (const k of this.kfs) { const obs = k.obs.filter(o => id.has(o.pt)); if (obs.length > 13) kn.push({ p: k.p, R: k.R, Rg: k.Rg, sg: k.sg, thumb: k.thumb, o: Float32Array.from(obs.flatMap(o => [id.get(o.pt), o.u, o.v])) }); }
+    return { v: 1, w: this.w, h: this.h, f: this.f, height: this.height, n, img, num, rp, kn };
+  }
+  /** Abre um mapa salvo. O rumo do sensor muda a cada sessão, então a primeira localização o descobre. */
+  static load(m) {
+    const t = new Tracker(m), G = REF * REF * LEVELS;
+    for (let i = 0; i < m.n; i++) {
+      const d = m.num.subarray(i * 22, i * 22 + 22), X = Float64Array.from(d.subarray(0, 3)), a = Float64Array.from(d.subarray(3, 6));
+      const nz = [X[0] - a[0], X[1] - a[1], X[2] - a[2]], z = Math.max(.2, Math.hypot(...nz));
+      t.points.push({ id: t.nextId++, a, n: Float64Array.from(nz, v => v / z), rho: 1 / z, var: 1e-6, X, obs: 30, miss: 0, mature: true, sx: d[6], floor: !!d[7], seen: 0, born: 0, score: d[8], kf: 3,
+        ref: { d: Array.from({ length: LEVELS }, (_, l) => m.img.slice(i * G + l * REF * REF, i * G + (l + 1) * REF * REF)), R: Float64Array.from(d.subarray(9, 18)), p: Float64Array.from(m.rp.subarray(i * 3, i * 3 + 3)), u: d[18], v: d[19] } });
+    }
+    for (const k of m.kn) { const obs = []; for (let i = 0; i < k.o.length; i += 3) obs.push({ pt: t.points[k.o[i]], u: k.o[i + 1], v: k.o[i + 2] }); t.kfs.push({ id: t.kfs.length + 1, frame: -1000, p: k.p, R: k.R, Rg: k.Rg, sg: k.sg, speed: 9, obs, thumb: k.thumb }); }
+    t.state = 'lost'; t.freeYaw = true; t.floorSeen = true; if (t.kfs.length) t.p.set(t.kfs[0].p);
+    return t;
   }
 
   /** Pontos firmes visíveis agora: [u, v, 1/profundidade, erro relativo]… para alinhar a profundidade da IA. */
