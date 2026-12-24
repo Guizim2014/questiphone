@@ -181,7 +181,7 @@ export class RoomSpace {
       }
       const d = wrap(this.yawFix - gyro.drift); gyro.drift += d * (1 - Math.exp(-dt * 3));
     } else if (!this.anchored && Math.abs(camera.position.y - this.height) > .001) camera.position.y += (this.height - camera.position.y) * (1 - Math.exp(-dt * 8));
-    if (this.occluder) this.occluder.visible = this.showRoom && this.sys.state.mode === 'mr';
+    if (this.occluder) this.occluder.visible = this.showRoom && !this.ghost && this.sys.state.mode === 'mr';
     if (this.guard) this.#guard(dt);
     this.shadow.visible = this.shadows > 0; if (this.shadow.visible) this.#light();
   }
@@ -218,6 +218,14 @@ export class RoomSpace {
   }
   /** Distância até a sala de verdade na direção do raio. Infinity se nada foi escaneado ali. */
   raycast(ray, max = 12) { return this.volume && this.showRoom ? this.volume.raycast(ray.origin, ray.direction, max) : Infinity; }
+  /** Parede na direção do raio: { d, n }. Onde o escaneamento não chegou (perto do teto), vale a parede logo abaixo. */
+  wall(ray, max = 9) {
+    const { origin: o, direction: r } = ray, n = new THREE.Vector3(), side = (x, y, z) => { this.volume.normal(x, y, z, n); if (Math.abs(n.y) > .5) return false; n.y = 0; n.normalize(); if (n.x * r.x + n.z * r.z > 0) n.negate(); return n.lengthSq() > .5; };
+    let d = this.raycast(ray, max); if (d < max) return side(o.x + r.x * d, o.y + r.y * d, o.z + r.z * d) ? { d, n } : null;
+    const k = Math.hypot(r.x, r.z); if (!this.volume || !this.showRoom || k < .4) return null;
+    for (const y of [1.5, 1.1, .8]) { d = this.raycast({ origin: { x: o.x, y, z: o.z }, direction: { x: r.x / k, y: 0, z: r.z / k } }, max); if (d < max && side(o.x + r.x / k * d, y, o.z + r.z / k * d) && o.y + r.y / k * d < (this.room?.ceilingY || 3) && o.y + r.y / k * d > y - .3) return { d: d / k, n }; }
+    return null;
+  }
   inside(p) { return this.volume && this.showRoom ? this.volume.sdf(p.x, p.y, p.z) : 1; }
 
   /* ---- sombras no chão de verdade ---- */

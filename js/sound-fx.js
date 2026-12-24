@@ -36,7 +36,22 @@ const RECIPES = {
   bounce: (s, o) => s.tone({ f: 190 + (o.v || 0) * 40, to: 90, d: .09, g: Math.min(.22, .04 + (o.v || 0) * .04), type: 'triangle', pan: o.pan }),
   pop: s => { s.tone({ f: 420, to: 1250, d: .08, g: .13 }); },
 
+  whoosh: s => { s.noise({ d: .55, g: .16, ff: 300, ft: 2400, q: .9, a: .12, rev: .5 }); s.tone({ f: 90, to: 240, d: .6, g: .12, type: 'sawtooth', lp: 500, lpTo: 1600, a: .1, rev: .5 }); [659, 988, 1318].forEach((f, i) => s.tone({ f, d: .5, g: .05, at: .22 + i * .07, rev: .8 })); },
+
   // ---- Arena ----
+  crumble: (s, o) => { for (let i = 0; i < 7; i++) s.noise({ at: .08 + i * .07 + Math.random() * .05, d: .07, g: .22 - i * .02, ff: 500 + Math.random() * 1500, q: 2.5, pan: o.pan, bus: 'fx' }); s.noise({ d: .7, g: .4, ff: 900, ft: 90, q: .4, type: 'lowpass', pan: o.pan, rev: .3, bus: 'fx' }); s.tone({ f: 84, to: 30, d: .5, g: .5, pan: o.pan, bus: 'fx' }); },
+
+  // ---- Sabre, basquete e bichinho ----
+  slash: (s, o) => { s.noise({ d: .13, g: .34, ff: 2200, ft: 7200, q: 1.1, pan: o.pan, bus: 'fx' }); s.tone({ f: o.f || 520, to: (o.f || 520) * 2, d: .11, g: .17, type: 'sawtooth', lp: 4200, pan: o.pan, rev: .25, bus: 'fx' }); s.tone({ f: 120, to: 52, d: .10, g: .3, pan: o.pan, bus: 'fx' }); },
+  miss: s => s.tone({ f: 150, to: 90, d: .16, g: .22, type: 'square', lp: 600, bus: 'fx' }),
+  dribble: (s, o) => { const v = Math.min(1, (o.v || 1) / 5); s.tone({ f: 132, to: 62, d: .13, g: .10 + v * .42, pan: o.pan, bus: 'fx' }); s.noise({ d: .035, g: .05 + v * .16, ff: 900, q: 1, pan: o.pan, bus: 'fx' }); },
+  rim: (s, o) => { [523, 1187, 1744].forEach((f, i) => s.tone({ f: f * (.98 + Math.random() * .04), d: .5 - i * .1, g: .13 - i * .03, type: 'triangle', pan: o.pan, rev: .3, bus: 'fx' })); s.noise({ d: .03, g: .2, ff: 3200, q: 2, pan: o.pan, bus: 'fx' }); },
+  swish: (s, o) => { s.noise({ d: .28, g: .36, ff: 5200, ft: 1500, q: .7, pan: o.pan, rev: .25, bus: 'fx' }); [784, 1175].forEach((f, i) => s.tone({ f, d: .3, g: .1, at: .08 + i * .08, rev: .5, bus: 'fx' })); },
+  buzzer: s => { [233, 311].forEach(f => s.tone({ f, d: .8, g: .18, type: 'sawtooth', lp: 1700, a: .02, bus: 'fx' })); },
+  tick: (s, o) => s.tone({ f: o.hi ? 1320 : 880, d: .08, g: .16, rev: .2, bus: 'fx' }),
+  purr: s => { for (let i = 0; i < 9; i++) s.noise({ at: i * .045, d: .035, g: .10, ff: 180, q: 1.2, type: 'lowpass' }); },
+  chirp: (s, o) => { const k = o.k || 1; s.tone({ f: 720 * k, to: 1180 * k, d: .09, g: .11, type: 'triangle', rev: .2 }); s.tone({ f: 1080 * k, to: 860 * k, d: .11, g: .09, at: .1, type: 'triangle', rev: .2 }); },
+  munch: s => { for (let i = 0; i < 4; i++) s.noise({ at: i * .16, d: .05, g: .2, ff: 1500 + Math.random() * 900, q: 1.6 }); },
   shot: (s, o) => {
     const p = o.pan || 0, det = .96 + Math.random() * .08;
     s.tone({ f: 1750 * det, to: 170, d: .15, g: .2, type: 'sawtooth', lp: 5200, lpTo: 900, pan: p, bus: 'fx' });
@@ -74,6 +89,15 @@ const RECIPES = {
   over: s => { [392, 330, 262, 196].forEach((f, i) => s.tone({ f, d: .6, g: .14, at: i * .2, type: 'sawtooth', lp: 1100, rev: .5, bus: 'fx' })); s.tone({ f: 49, d: 1.7, g: .32, at: .3, bus: 'fx' }); },
 };
 
+/** Som de cada mundo: ruído filtrado [corte, Q, ganho, ritmo, variação, tipo], notas graves [Hz, ganho, ritmo] e acasos. */
+const AMBIENCE = {
+  home: { noise: [[420, .4, .30, .11, .5], [2600, .8, .018, .07, .8, 'bandpass']], chance: s => { const f = 2300 + Math.random() * 900; for (let i = 0; i < 3; i++) s.tone({ f, d: .05, g: .02, at: i * .09, pan: Math.random() * 2 - 1, rev: .8, bus: 'amb' }); } },
+  space: { noise: [[150, .8, .30, .05, .4]], drone: [[55, .11, .07], [82.6, .06, .05], [110.4, .035, .09]], chance: s => { const f = [440, 523, 659, 784][Math.floor(Math.random() * 4)]; s.tone({ f, d: 3, a: 1, g: .035, rev: 1, bus: 'amb', pan: Math.random() * 1.6 - .8 }); } },
+  sea: { noise: [[260, 1, .62, .09, .55], [700, 3, .05, .21, .8, 'bandpass']], drone: [[48, .08, .06]], chance: s => { if (Math.random() < .35) s.tone({ f: 190 + Math.random() * 70, to: 120 + Math.random() * 160, d: 2.6, a: .7, g: .05, rev: 1, bus: 'amb' }); else for (let i = 0; i < 6; i++) s.tone({ f: 420 + i * 60 + Math.random() * 220, to: 900 + Math.random() * 500, d: .07, g: .035, at: i * .08 + Math.random() * .05, rev: .5, bus: 'amb' }); } },
+  city: { noise: [[210, .5, .62, .06, .35], [900, .6, .05, .13, .8, 'bandpass']], drone: [[61, .03, .11]], chance: s => { const pan = Math.random() * 1.8 - .9; if (Math.random() < .6) s.noise({ d: 3.4, a: 1.5, g: .10, ff: 500, ft: 260, q: .7, pan, bus: 'amb' }); else [349, 440].forEach(f => s.tone({ f, d: .28, a: .03, g: .018, type: 'sawtooth', lp: 900, pan, rev: 1, bus: 'amb' })); } },
+  snow: { noise: [[480, 2.4, .20, .08, .75, 'bandpass'], [190, .6, .34, .05, .6]], chance: s => { for (let i = 0; i < 5; i++) s.noise({ at: Math.random() * .7, d: .02, g: .10, ff: 1800 + Math.random() * 2600, q: 2, pan: -.3, bus: 'amb' }); } },
+};
+
 /** Intervalo mínimo entre repetições do mesmo som, em segundos. */
 const MIN_GAP = { hover: .045, bounce: .05, hit: .03, key: .02 };
 
@@ -109,7 +133,7 @@ export class SoundFX {
     limiter.threshold.value = -12; limiter.ratio.value = 9; limiter.attack.value = .002; limiter.release.value = .14;
     this.master.connect(limiter).connect(ctx.destination);
 
-    this.buses = { ui: ctx.createGain(), fx: ctx.createGain(), music: ctx.createGain() };
+    this.buses = { ui: ctx.createGain(), fx: ctx.createGain(), music: ctx.createGain(), amb: ctx.createGain() }; this.buses.amb.gain.value = 0;
     this.buses.ui.gain.value = .9; this.buses.fx.gain.value = .75; this.buses.music.gain.value = .3;
     for (const b of Object.values(this.buses)) b.connect(this.master);
 
@@ -130,11 +154,38 @@ export class SoundFX {
 
   setVolume(v) {
     this.volume = v;
-    if (this.ctx) this.master.gain.setTargetAtTime(v, this.ctx.currentTime, .02);
+    if (this.ctx && !this.held) this.master.gain.setTargetAtTime(v, this.ctx.currentTime, .02);
   }
 
+  /** Prioridade para o vídeo: suspende todo o áudio do sistema, em vez de só abaixar. */
+  hold(on) {
+    if (this.held === on || !this.ctx) { this.held = on; return; }
+    this.held = on; clearTimeout(this.holdT); const g = this.master.gain, t = this.ctx.currentTime;
+    if (on) { g.setTargetAtTime(0, t, .09); this.holdT = setTimeout(() => this.held && this.ctx.suspend(), 420); }
+    else this.resume().then(() => g.setTargetAtTime(this.volume, this.ctx.currentTime, .12));
+  }
+  async resume() { if (this.ctx && !this.held && this.ctx.state !== 'running') await this.ctx.resume().catch(() => {}); }
+
+  /* ---- som do mundo virtual ---- */
+  setAmbience(v) { this.ambVol = v; this.#ambLevel(); }
+  /** name: mundo cujo som deve tocar, ou null. quiet: há um vídeo ou um jogo com som próprio. */
+  ambience(name, quiet = false) {
+    if (!this.ctx) return; if (this.quiet !== quiet) { this.quiet = quiet; this.#ambLevel(); }
+    if (this.amb?.name === name || (!name && !this.amb)) return;
+    const old = this.amb, t = this.ctx.currentTime; this.amb = null;
+    if (old) { old.out.gain.setTargetAtTime(0, t, .4); setTimeout(() => { for (const n of old.nodes) { try { n.stop(); } catch { /* já parado */ } } old.out.disconnect(); }, 2400); }
+    const A = AMBIENCE[name]; if (!A) return;
+    const out = this.ctx.createGain(); out.gain.value = 0; out.gain.setTargetAtTime(1, t, 1.2); out.connect(this.buses.amb); this.amb = { name, out, nodes: [], next: t + 2, chance: A.chance };
+    for (const [ff, q, g, rate, depth, type = 'lowpass'] of A.noise || []) {
+      const src = this.ctx.createBufferSource(), f = this.ctx.createBiquadFilter(), amp = this.ctx.createGain(), lfo = this.ctx.createOscillator(), k = this.ctx.createGain(), k2 = this.ctx.createGain(); src.buffer = this.noiseBuf; src.loop = true; f.type = type; f.frequency.value = ff; f.Q.value = q; amp.gain.value = g; lfo.frequency.value = rate; k.gain.value = g * depth; k2.gain.value = ff * depth * .4;
+      src.connect(f).connect(amp).connect(out); lfo.connect(k).connect(amp.gain); lfo.connect(k2).connect(f.frequency); src.start(t, Math.random()); lfo.start(); this.amb.nodes.push(src, lfo);
+    }
+    for (const [fq, g, rate] of A.drone || []) { const o = this.ctx.createOscillator(), amp = this.ctx.createGain(), lfo = this.ctx.createOscillator(), k = this.ctx.createGain(); o.frequency.value = fq; amp.gain.value = g; lfo.frequency.value = rate; k.gain.value = g * .7; o.connect(amp).connect(out); lfo.connect(k).connect(amp.gain); o.start(); lfo.start(); this.amb.nodes.push(o, lfo); }
+  }
+  #ambLevel() { if (this.ctx) this.buses.amb.gain.setTargetAtTime(this.quiet ? 0 : (this.ambVol ?? .5) * .9, this.ctx.currentTime, .3); }
+
   play(name, opts = {}) {
-    if (!this.ctx || this.volume <= 0) return;
+    if (!this.ctx || this.held || this.volume <= 0) return;
     if (this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
     if (now - (this.last[name] ?? -1) < (MIN_GAP[name] ?? .012)) return;
@@ -203,6 +254,7 @@ export class SoundFX {
 
   /** Chamado pelo loop principal; agenda 200 ms à frente para não falhar com queda de FPS. */
   update() {
+    const A = this.amb; if (A?.chance && !this.quiet && !this.held && this.ctx.currentTime > A.next) { A.next = this.ctx.currentTime + 1.5 + Math.random() * 6; AMBIENCE[A.name].chance(this); }
     const m = this.music;
     if (!m || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;

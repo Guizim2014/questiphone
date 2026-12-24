@@ -7,13 +7,14 @@ import * as THREE from 'three';
 import { h, icon, iconButton, slider, toggle, segmented, makeDrag } from './window-manager.js';
 import { textField, readClipboard } from './virtual-keyboard.js';
 import { RoomScan } from './scan.js';
+import { WorldsApp } from './worlds-app.js';
 
 const { clamp } = THREE.MathUtils;
 const IS_IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
 /* ================================================================== 1. utilidades */
 
-const store = {
+export const store = {
   get(k, fallback, area = localStorage) { try { const v = area.getItem(k); return v == null ? fallback : JSON.parse(v); } catch { return fallback; } },
   set(k, v, area = localStorage) { try { area.setItem(k, JSON.stringify(v)); return true; } catch { return false; } },
   del(k, area = localStorage) { try { area.removeItem(k); } catch { /* sem armazenamento */ } },
@@ -33,7 +34,7 @@ function ago(iso) {
 const decode = html => new DOMParser().parseFromString(html || '', 'text/html').documentElement.textContent;
 
 /** Folha 2D presa à tela (fora do 3D), usada quando o iPhone precisa de um toque real. */
-function openSheet(card) {
+export function openSheet(card) {
   const el = h('div', { class: 'sheet' }, card);
   document.getElementById('sheets').append(el);
   return { el, close: () => el.remove() };
@@ -271,6 +272,9 @@ function parseVideoId(s) {
 
 /* ================================================================== 3. Questub */
 
+/** Tempo sem a mão na janela até os botões do vídeo sumirem. */
+const IDLE_MS = 8000;
+
 let ytReady;
 const loadYT = () => ytReady ??= new Promise((ok, fail) => {
   if (window.YT?.Player) return ok(window.YT);
@@ -286,7 +290,8 @@ class Questub {
     this.api = new YouTubeAPI();
     this.demo = false;
     this.favs = store.get('qt.favs', []); this.history = store.get('qt.history', []); this.subs = store.get('qt.subs', []);
-    this.prefs = { curve: .5, quality: 'auto', volume: 1, rate: 1, ...store.get('qt.prefs', {}) };
+    this.queue = store.get('qt.queue', []);                            // próximos vídeos, na ordem
+    this.prefs = { curve: .5, quality: 'auto', volume: 1, rate: 1, auto: false, ...store.get('qt.prefs', {}) };
     this.feeds = new Map();
     this.noChart = new Set(store.get('qt.noChart', [], sessionStorage));   // categorias sem ranking no Brasil
   }
@@ -412,11 +417,12 @@ class Questub {
     this.win = sys.wm.open({
       id: 'questub', title: 'Questub', content: [side, main, this.sidebar],
       size: p => (p ? { w: 580, h: 820 } : { w: 1000, h: 560 }), minW: 520, minH: 420,
-      theaterHeight: w => w * 9 / 16 + 131,
       onResize: () => requestAnimationFrame(() => this.#fit()),
       onMinimize: () => this.yt?.pauseVideo?.(),
+      onExpand: () => this.mini(false),
       onClose: () => this.#dispose(),
     });
+    this.win.el.addEventListener('pointerdown', () => { this.pokeT = performance.now(); }, true);
     this.#curve(this.prefs.curve);
     this.tick = () => this.#update(); sys.updaters.add(this.tick);
     this.cat = 'all'; this.tab = 'favs';
@@ -535,8 +541,36 @@ class Questub {
   }
   #facts(v) { return [v.views != null ? `${fmtCount(v.views)} visualizações` : null, v.at ? ago(v.at) : null].filter(Boolean).join(' • '); }
   #card(v, rank) {
-    return h('button', { class: 'qt-card', 'aria-label': v.title, data: { id: v.id }, on: { click: () => this.play(v) } }, this.#thumb(v),
-      h('span', { class: 'qt-meta' }, this.#avatar(v), h('b', { text: (rank ? `#${rank} ` : '') + v.title }), h('small', { text: [v.ch, this.#facts(v)].filter(Boolean).join(' • ') })));
+    return h('div', { class: 'qt-cell', data: { id: v.id } }, h('button', { class: 'qt-card', 'aria-label': v.title, on: { click: () => this.play(v) } }, this.#thumb(v),
+      h('span', { class: 'qt-meta' }, this.#avatar(v), h('b', { text: (rank ? `#${rank} ` : '') + v.title }), h('small', { text: [v.ch, this.#facts(v)].filter(Boolean).join(' • ') }))), this.#addBtn(v));
+  }
+
+  /* ---- fila ---- */
+  #addBtn(v) {
+    const has = this.queue.some(q => q.id === v.id), b = iconButton(has ? 'check' : 'plus', 'Colocar na fila', () => { const on = this.enqueue(v); b.innerHTML = icon(on ? 'check' : 'plus'); b.classList.toggle('on', on); }, 'qt-add' + (has ? ' on' : ''));
+    return b;
+  }
+  /** Põe ou tira da fila. Devolve se ficou nela. */
+  enqueue(v, front = false) {
+    const had = this.queue.some(q => q.id === v.id); this.queue = this.queue.filter(q => q.id !== v.id);
+    if (!had) front ? this.queue.unshift(v) : this.queue.push(v);
+    store.set('qt.queue', this.queue); this.#paintQueue();
+    if (!this.sys.cinema.on) this.sys.hint(had ? 'Saiu da fila.' : this.queue.length === 1 ? 'É o próximo a tocar.' : `Na fila: ${this.queue.length} vídeos.`, 2200);
+    return !had;
+  }
+  #paintQueue() {
+    const n = this.queue.length, b = this.rightTab?.children[2]; if (b) b.textContent = n ? `Fila ${n}` : 'Fila';
+    if (this.rightMode !== 'fila' || !this.video) return;
+    const row = (v, i) => h('div', { class: 'qt-cell' }, this.#row(v, () => { this.queue = this.queue.filter(q => q !== v); store.set('qt.queue', this.queue); this.play(v); }), iconButton('close', 'Tirar da fila', () => this.enqueue(v), 'qt-add'));
+    this.list.replaceChildren(...this.queue.map(row),
+      n ? '' : h('div', { class: 'empty' }, h('b', { text: 'Fila vazia' }), 'Aperte o + de um vídeo e ele toca sozinho depois deste.'),
+      h('div', { class: 'qt-auto' }, h('span', { text: 'Sem fila, tocar um relacionado' }), toggle(this.prefs.auto, 'Tocar relacionados sozinho', v => { this.prefs.auto = v; this.savePrefs(); })));
+  }
+  /** Fim do vídeo: a fila primeiro; depois, se a pessoa quiser, um relacionado. */
+  next() {
+    let v = this.queue.shift(); if (v) store.set('qt.queue', this.queue);
+    else if (this.prefs.auto) v = this.related?.find(x => x.id !== this.video?.id && !this.history.slice(0, 12).some(q => q.id === x.id));
+    if (v) this.play(v); return !!v;
   }
 
   async #submit(q) {
@@ -567,7 +601,8 @@ class Questub {
     this.frame.addEventListener('handtap', () => this.toggle());
     this.soundTip = h('div', { class: 'qt-sound', text: 'Toque no vídeo com o dedo para ligar o som', hidden: true });
     this.poster = h('div', { class: 'qt-poster' }, h('i', { class: 'spinner' })); this.frame.append(this.poster);
-    this.screen = h('div', { class: 'qt-screen' }, this.frame, this.soundTip);
+    // Cobre o player quando os botões estão escondidos: o toque do dedo chega a nós, e não ao YouTube.
+    this.screen = h('div', { class: 'qt-screen' }, this.frame, h('div', { class: 'qt-catch' }), this.soundTip);
     this.title = h('b'); this.sub = h('small');
     this.follow = h('button', { class: 'pill', text: 'Seguir', on: { click: () => this.#toggleSub() } });
     this.tNow = h('span', { text: '0:00' }); this.tEnd = h('span', { text: '0:00' });
@@ -579,17 +614,52 @@ class Questub {
     this.qualBtn = h('button', { class: 'icon-btn txt', text: 'Auto', 'aria-label': 'Qualidade', on: { click: () => this.#pop('quality') } });
     this.curveBtn = iconButton('curve', 'Curvatura da tela', () => this.#pop('curve'));
     this.cineBtn = iconButton('cinema', 'Modo cinema', () => this.sys.setTheater(this.win.theater ? null : this.win));
-    return this.playerEl = h('div', { class: 'qt-player' }, this.screen,
-      h('div', { class: 'qt-info' }, iconButton('back', 'Voltar para a lista', () => this.back()), h('div', {}, this.title, this.sub), this.follow),
+    this.miniPlay = iconButton('play', 'Reproduzir ou pausar', () => this.toggle()); this.miniTitle = h('b');
+    this.info = h('div', { class: 'qt-info' }, iconButton('back', 'Voltar para a lista', () => this.back()), h('div', {}, this.title, this.sub), this.follow);
+    this.bar = h('div', { class: 'qt-bar' },
       h('div', { class: 'qt-seek' }, this.tNow, this.seek.el, this.tEnd),
       h('div', { class: 'qt-ctl' },
         h('div', {}, iconButton('back10', 'Voltar 10 segundos', () => this.#skip(-10)), this.playBtn, iconButton('fwd10', 'Avançar 10 segundos', () => this.#skip(10))),
-        h('div', {}, this.volBtn, this.rateBtn, this.qualBtn, this.curveBtn, this.likeBtn, this.cineBtn)));
+        h('div', {}, this.volBtn, this.rateBtn, this.qualBtn, this.curveBtn, this.likeBtn, iconButton('mini', 'Miniatura', () => this.mini(true), 'icon-btn win-only'),
+          iconButton('fill', 'Preencher a tela', () => this.sys.cinema.toggleFill(), 'icon-btn cine-only'), iconButton('lock', 'Bloquear as mãos de novo', () => this.sys.cinema.lock(), 'icon-btn cine-only'), this.cineBtn)));
+    return this.playerEl = h('div', { class: 'qt-player' }, this.screen, this.info, this.bar,
+      h('div', { class: 'qt-minibar' }, this.miniPlay, this.miniTitle, iconButton('expand', 'Voltar ao tamanho normal', () => this.mini(false)), iconButton('close', 'Fechar o vídeo', () => this.win.close())));
+  }
+  #paintPlay() { for (const b of [this.playBtn, this.miniPlay]) b.innerHTML = icon(this.playing ? 'pause' : 'play'); }
+
+  /* ---- cinema, miniatura e botões que somem ---- */
+  get progress() { return this.video && !this.video.live && this.seek.max > 1 ? this.seek.value / this.seek.max : 0; }
+  /** Chamado pelo modo cinema ao entrar e ao sair. */
+  cinema(on) {
+    if (!this.win) return;
+    this.#setIdle(false); this.controls(!on); this.pokeT = performance.now(); this.#catching();
+    if (this.prefs.volume > 0 && !this.needTap) this.yt?.setVolume?.(on ? 100 : this.prefs.volume * 100);
+  }
+  controls(on) { this.shownControls = on; this.bar.toggleAttribute('inert', !on); this.playerEl.classList.toggle('show', on); if (!on) this.#pop(null); }
+  #catching() { const need = this.needTap || this.needStart; this.playerEl.classList.toggle('catch', !need && (this.idle || !!this.win?.theater)); }
+  mini(on) {
+    if (!this.win || this.win.mini === on || (on && !this.video)) return;
+    if (this.win.theater) this.sys.setTheater(null);
+    this.#setIdle(false); this.#pop(null); this.miniTitle.textContent = this.video?.title || ''; this.sys.wm.setMini(this.win, on); this.pokeT = performance.now();
+  }
+  /** Outro app vai abrir: se algo está tocando, segue num canto. */
+  tuck() { if (this.video && this.playing && !this.win?.minimized) this.mini(true); }
+  /** Sem a mira da mão (ou o dedo) na janela por um tempo, os botões somem e o vídeo cresce no lugar deles. */
+  #watchIdle(now) {
+    const { win } = this, can = this.playing && this.started && !win.theater && !win.mini && !win.minimized && !this.popKind && !this.needTap && !this.needStart && !this.seek.dragging && !this.frame.querySelector('.qt-err');
+    if (!can || this.sys.interaction.over(win.el)) this.pokeT = now;
+    this.#setIdle(now - this.pokeT > IDLE_MS); this.#catching();
+  }
+  #setIdle(on) {
+    if (!!this.idle === on) return; this.idle = on; clearTimeout(this.idleT);
+    const p = this.playerEl, bar = this.win.bar; for (const e of [this.info, this.bar, bar]) e.toggleAttribute('inert', on);
+    p.classList.add('easing'); p.classList.toggle('idle', on); this.win.el.classList.toggle('idle', on);
+    if (on) this.idleT = setTimeout(() => { p.classList.add('gone'); this.#fit(); }, 380); else { p.classList.remove('gone'); this.#fit(); this.idleT = setTimeout(() => p.classList.remove('easing'), 450); }
   }
   #right() {
     this.list = h('div', { class: 'qt-list scroll' });
     this.list.addEventListener('scroll', () => { const s = this.list; if (s.scrollHeight - s.scrollTop - s.clientHeight < s.clientHeight) this.#moreRight(); }, { passive: true });
-    this.rightTab = segmented([['rel', 'Relacionados'], ['com', 'Comentários']], 'rel', v => { this.rightMode = v; this.#fillRight(); });
+    this.rightTab = segmented([['rel', 'Relacionados'], ['com', 'Comentários'], ['fila', 'Fila']], 'rel', v => { this.rightMode = v; this.#fillRight(); });
     return h('div', { class: 'panel right qt-right' }, this.rightTab, this.list);
   }
 
@@ -604,7 +674,8 @@ class Questub {
     this.history = [v, ...this.history.filter(x => x.id !== v.id)].slice(0, 100); store.set('qt.history', this.history);
     this.poster.style.backgroundImage = `url(https://i.ytimg.com/vi/${v.id}/mqdefault.jpg)`; this.poster.classList.remove('off');      // a capa cobre a espera
     this.win.el.style.setProperty('--ambient', 'rgba(70, 120, 255, .22)');
-    this.rightMode = 'rel'; this.rightTab.setValue('rel'); this.#fillRight();
+    this.miniTitle.textContent = v.title; this.related = null; if (!this.win.theater) this.pokeT = performance.now();
+    if (this.rightMode !== 'fila') { this.rightMode = 'rel'; this.rightTab.setValue('rel'); } this.#fillRight(); this.#paintQueue();
     requestAnimationFrame(() => this.#fit());
     try {
       const YT = await loadYT();
@@ -631,7 +702,7 @@ class Questub {
   #state(s) {
     const { PLAYING, PAUSED, ENDED, BUFFERING } = window.YT.PlayerState;
     this.playing = s === PLAYING || s === BUFFERING;
-    this.playBtn.innerHTML = icon(this.playing ? 'pause' : 'play');
+    this.#paintPlay();
     if (s === PLAYING) {
       this.poster.classList.add('off');
       if (this.needStart) { this.needStart = false; this.soundTip.hidden = true; }
@@ -643,7 +714,7 @@ class Questub {
       this.yt.unMute(); this.yt.setVolume(this.prefs.volume * 100); this.yt.playVideo();
     }
     if (s === PAUSED || s === PLAYING) this.asked = false;
-    if (s === ENDED) { const next = this.list.querySelector('.qt-row'); if (next && this.rightMode === 'rel') this.sys.hint('Fim do vídeo. Escolha o próximo ao lado.'); }
+    if (s === ENDED && !this.next() && !this.sys.cinema.on && !this.win.mini) this.sys.hint('Fim do vídeo. Escolha o próximo ao lado.');
   }
   /** O iOS pausa vídeos que ganham som sem toque. Se acontecer, volta a tocar mudo e pede o toque. */
   #trySound() {
@@ -681,7 +752,7 @@ class Questub {
     if (!this.yt?.playVideo || !this.video) return;
     this.asked = true;                             // diferencia esta pausa do toque que destrava o som
     // O botão responde na hora; o estado real chega do YouTube logo depois.
-    const on = !this.playing; this.playing = on; this.playBtn.innerHTML = icon(on ? 'pause' : 'play');
+    const on = !this.playing; this.playing = on; this.#paintPlay();
     on ? this.yt.playVideo() : this.yt.pauseVideo();
   }
   /** Enquanto o trecho novo carrega, o YouTube ainda informa o tempo antigo: vale o destino. */
@@ -707,10 +778,11 @@ class Questub {
   #fillRight() {
     this.list.replaceChildren(); this.list.scrollTop = 0;
     this.right = null; this.comments = null;
+    if (this.rightMode === 'fila') { this.#paintQueue(); return; }
     this.#moreRight();
   }
   async #moreRight() {
-    if (this.rightBusy || !this.video) return;
+    if (this.rightBusy || !this.video || this.rightMode === 'fila') return;
     const v = this.video, mode = this.rightMode;
     this.rightBusy = true;
     const spin = h('div', { class: 'spinner' });
@@ -749,8 +821,10 @@ class Questub {
   #rows(items) {
     const seen = this.right?.seen; if (!seen) return;
     const fresh = items.filter(v => !seen.has(v.id) && seen.add(v.id));
-    this.list.append(...fresh.map(v => h('button', { class: 'qt-row', on: { click: () => this.play(v) } }, this.#thumb(v), h('span', {}, h('b', { text: v.title }), h('small', { text: [v.ch, v.views != null ? fmtCount(v.views) + ' views' : null].filter(Boolean).join(' • ') })))));
+    (this.related ??= []).push(...fresh);
+    this.list.append(...fresh.map(v => h('div', { class: 'qt-cell' }, this.#row(v, () => this.play(v)), this.#addBtn(v))));
   }
+  #row(v, act) { return h('button', { class: 'qt-row', on: { click: act } }, this.#thumb(v), h('span', {}, h('b', { text: v.title }), h('small', { text: [v.ch, v.views != null ? fmtCount(v.views) + ' views' : null].filter(Boolean).join(' • ') }))); }
 
   /* ---- painéis de ajuste ---- */
   #pop(kind) {
@@ -793,7 +867,7 @@ class Questub {
     const iw = tall ? lines : Math.round(lines * 16 / 9), ih = Math.round(iw / ar), el = this.frame.querySelector('iframe');
     if (el) { el.style.width = iw + 'px'; el.style.height = ih + 'px'; el.style.transform = `scale(${w / iw})`; }
     // Contorno côncavo de uma tela curva vista de dentro. O recorte é de no máximo 4,5% no meio.
-    const k = this.prefs.curve * .045 * hh;
+    const k = this.win.theater || this.win.mini ? 0 : this.prefs.curve * .045 * hh;
     this.frame.style.clipPath = k > .5 ? `path('M0 0 Q ${w / 2} ${2 * k} ${w} 0 L ${w} ${hh} Q ${w / 2} ${hh - 2 * k} 0 ${hh} Z')` : '';
   }
   #curve(v) { this.prefs.curve = v; this.win.el.style.setProperty('--curve', (v * 2).toFixed(3)); this.#fit(); }
@@ -801,11 +875,11 @@ class Questub {
   #update() {
     const now = performance.now();
     if (!this.video || !this.yt?.getCurrentTime) return;
+    this.#watchIdle(now);
     if (this.win.theater && this.spherical && now - (this.sphT || 0) > 45) {      // vídeo 360°: a cabeça gira a imagem e a tela acompanha
       this.sphT = now;
       const g = this.sys.gyro, deg = 180 / Math.PI;
       this.yt.setSphericalProperties({ yaw: ((g.yaw * deg) % 360 + 360) % 360, pitch: clamp(g.pitch * deg, -90, 90), roll: 0, fov: 85, enableOrientationSensor: false });
-      this.win.panel.place({ yaw: g.yaw, pitch: g.pitch });
     }
     if (now - (this.pollT || 0) < 250) return;
     this.pollT = now;
@@ -823,6 +897,7 @@ class Questub {
   }
   #stop() {
     if (this.win.theater) this.sys.setTheater(null);
+    this.#setIdle(false); if (this.win.mini) this.mini(false);
     this.#pop(null);
     clearTimeout(this.watchT);
     this.yt?.stopVideo?.(); this.video = null; this.needTap = this.needStart = this.asked = false; this.soundTip.hidden = true; this.playing = false;
@@ -831,7 +906,16 @@ class Questub {
   #dispose() {
     this.sys.updaters.delete(this.tick); clearTimeout(this.watchT); this.soundOk = undefined;
     try { this.yt?.destroy?.(); } catch { /* player já removido */ }
-    this.yt = null; this.video = null; this.win = null; this.current?.save(); this.current = null; this.popEl = null; this.popKind = null;
+    this.yt = null; this.video = null; this.win = null; this.current?.save(); this.current = null; this.popEl = null; this.popKind = null; this.idle = false; clearTimeout(this.idleT); this.rightMode = 'rel';
+  }
+
+  /** Pedido por voz: abre, pesquisa e, com play, já toca o primeiro resultado. */
+  async ask(q, { play = false } = {}) {
+    if (!this.win) this.open(); if (!this.win) return false;
+    if (this.win.minimized || this.win.mini) this.sys.wm.open({ id: 'questub' });
+    if (this.video) this.back(); this.search.set(q); await this.#submit(q); if (!play || this.video) return true;
+    const feed = this.current; for (let i = 0; i < 40 && this.current === feed && !feed.shown.length; i++) await new Promise(r => setTimeout(r, 200));
+    if (this.current === feed && feed.shown[0]) this.play(feed.shown[0]); return true;
   }
 }
 
@@ -1243,10 +1327,10 @@ const POWERS = {
   heal: { label: 'REPARO +35', color: new THREE.Color(0x3ddc97) }, over: { label: 'DANO DUPLO', color: new THREE.Color(0xff9a3c) },
   slow: { label: 'TEMPO LENTO', color: new THREE.Color(0x8f7bff) }, nova: { label: 'NOVA', color: new THREE.Color(0xffffff) },
 };
-const rand = (a, b) => a + Math.random() * (b - a);
+export const rand = (a, b) => a + Math.random() * (b - a);
 
 /** Partículas em um único draw call, com posições atualizadas na CPU. */
-class Particles {
+export class Particles {
   constructor(scene, n = 640) {
     this.n = n; this.i = 0; this.hi = 0;
     this.p = new Float32Array(n * 3); this.v = new Float32Array(n * 3); this.c = new Float32Array(n * 3); this.a = new Float32Array(n * 2); this.life = new Float32Array(n * 2);
@@ -1333,7 +1417,7 @@ class Gun {
   dispose() { this.root.removeFromParent(); this.root.traverse(o => { if (!o.isSprite) o.geometry?.dispose(); o.material?.dispose(); }); }
 }
 
-const merge = geos => {
+export const merge = geos => {
   // Junta geometrias simples (posição e normal) sem depender de índices iguais.
   const parts = geos.map(g => (g.index ? g.toNonIndexed() : g)), n = parts.reduce((s, g) => s + g.attributes.position.count, 0);
   const pos = new Float32Array(n * 3), nor = new Float32Array(n * 3); let o = 0;
@@ -1342,12 +1426,12 @@ const merge = geos => {
   out.setAttribute('position', new THREE.BufferAttribute(pos, 3)); out.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
   return out;
 };
-function canvasTexture(draw, size = 128) {
+export function canvasTexture(draw, size = 128) {
   const c = document.createElement('canvas'); c.width = c.height = size;
   draw(c.getContext('2d'), size); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
 }
 let _glow, _ret;
-const glowTexture = () => _glow ??= canvasTexture((g, s) => { const r = g.createRadialGradient(s / 2, s / 2, 0, s / 2, s / 2, s / 2); r.addColorStop(0, '#fff'); r.addColorStop(.25, 'rgba(255,255,255,.75)'); r.addColorStop(.6, 'rgba(255,255,255,.16)'); r.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = r; g.fillRect(0, 0, s, s); });
+export const glowTexture = () => _glow ??= canvasTexture((g, s) => { const r = g.createRadialGradient(s / 2, s / 2, 0, s / 2, s / 2, s / 2); r.addColorStop(0, '#fff'); r.addColorStop(.25, 'rgba(255,255,255,.75)'); r.addColorStop(.6, 'rgba(255,255,255,.16)'); r.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = r; g.fillRect(0, 0, s, s); });
 const reticleTexture = () => _ret ??= canvasTexture((g, s) => {
   g.translate(s / 2, s / 2); g.strokeStyle = g.fillStyle = '#fff'; g.lineCap = 'round'; g.shadowColor = '#fff'; g.shadowBlur = 5;
   for (let i = 0; i < 4; i++) { g.save(); g.rotate(i * Math.PI / 2); g.lineWidth = 5; g.beginPath(); g.arc(0, 0, 40, .3, Math.PI / 2 - .3); g.stroke(); g.lineWidth = 4; g.beginPath(); g.moveTo(26, 0); g.lineTo(54, 0); g.stroke(); g.restore(); }
@@ -1427,7 +1511,7 @@ class Arena {
   #build() {
     const { sys } = this;
     this.root = new THREE.Group(); sys.scene.add(this.root);
-    this.enemies = []; this.bullets = []; this.drops = []; this.portals = []; this.bolts = []; this.rings = []; this.marks = [];
+    this.enemies = []; this.bullets = []; this.drops = []; this.portals = []; this.bolts = []; this.rings = []; this.marks = []; this.holes = []; this.dusts = [];
     this.guns = { right: new Gun(sys.camera, 'right'), left: new Gun(sys.camera, 'left') };
     this.fx = new Particles(this.root);
     this.light = new THREE.PointLight(0x7fe3ff, 0, 7, 1.6); this.root.add(this.light);
@@ -1450,6 +1534,8 @@ class Arena {
     const debris = this.debris = new THREE.InstancedMesh(new THREE.TetrahedronGeometry(.042), new THREE.MeshStandardMaterial({ color: 0x8a97b3, roughness: .35, metalness: .7 }), 70);
     debris.frustumCulled = false; debris.count = 70; this.root.add(debris);
     this.shards = Array.from({ length: 70 }, () => ({ p: new THREE.Vector3(0, -50, 0), v: new THREE.Vector3(), r: new THREE.Euler(), w: new THREE.Vector3(), t: 0 })); this.shard = 0;
+    const bricks = this.bricks = new THREE.InstancedMesh(new THREE.BoxGeometry(.13, .058, .068), new THREE.MeshStandardMaterial({ color: 0xa9573c, roughness: .95 }), 64); bricks.frustumCulled = false; bricks.castShadow = true; this.root.add(bricks);
+    this.brickList = Array.from({ length: 64 }, () => ({ p: new THREE.Vector3(0, -50, 0), v: new THREE.Vector3(), r: new THREE.Euler(), w: new THREE.Vector3(), t: 0, k: 1 })); this.brick = 0;
     this._m = new THREE.Matrix4(); this._q = new THREE.Quaternion(); this._s = new THREE.Vector3(); this._a = new THREE.Vector3(); this._b = new THREE.Vector3(); this._ray = new THREE.Ray();
     this.#hud();
     // Compila os materiais agora para o primeiro inimigo não travar a imagem.
@@ -1518,16 +1604,16 @@ class Arena {
     let best = null;
     for (let i = 0; i < 9; i++) {
       const yaw = from + (near ? rand(-.5, .5) : rand(-1, 1) * (type === 'boss' ? .1 : spread) * (1 + i * .12)), pitch = rand(-.06, .3), want = (mr ? rand(3.3, 4.4) : rand(5, 7.5)) + (type === 'boss' ? 1.6 : 0);
-      const dir = this.#at(yaw, pitch, 1, new THREE.Vector3()).sub(eye), wall = space.raycast({ origin: eye, direction: dir }, 9), dist = Math.min(want, wall - k.r - .3);
-      if (!best || dist > best.dist) best = { dir, wall, dist }; if (dist > want * .72) break;
+      const dir = this.#at(yaw, pitch, 1, new THREE.Vector3()).sub(eye), hit = space.wall({ origin: eye, direction: dir }, 9), wall = hit ? hit.d : space.raycast({ origin: eye, direction: dir }, 9), dist = Math.min(want, wall - k.r - .3);
+      if (!best || dist > best.dist) best = { dir, wall, dist, n: hit?.n }; if (dist > want * .72) break;
     }
     const dist = Math.max(.9, best.dist), home = eye.clone().addScaledVector(best.dir, dist); home.y = clamp(home.y, .5 + k.r, (space.room?.ceilingY || 9) - .25 - k.r);
-    const gate = best.wall < 9 ? eye.clone().addScaledVector(best.dir, best.wall - .05) : home, normal = best.wall < 9 ? space.volume.normal(gate.x, gate.y, gate.z, new THREE.Vector3()) : null;
+    const gate = best.wall < 9 ? eye.clone().addScaledVector(best.dir, best.wall - .05) : home, normal = best.wall < 9 ? best.n || space.volume.normal(gate.x, gate.y, gate.z, new THREE.Vector3()) : null;
     const m = this.#model(type), hp = k.hp * (1 + (w - 1) * .06);
     m.group.position.copy(gate); m.group.scale.setScalar(.001); m.group.visible = false; this.root.add(m.group);
     this.enemies.push({ type, k, ...m, hp, max: hp, home, born: 0, delay: .55, t: rand(0, 9), fire: rand(1.4, 3), burst: 0, burstT: 0, flash: 0, speed: rand(.8, 1.2), pos: m.group.position, sees: true, look: 0, dead: false });
-    this.#portal(gate, k.color, k.r, normal);
-    this.sys.sound.play('portal', { pan: this.#pan(gate) });
+    // Na sala de verdade, o robô arromba a parede; no mundo virtual, abre um portal.
+    if (mr) this.#breach(gate, k.color, k.r, normal); else { this.#portal(gate, k.color, k.r, normal); this.sys.sound.play('portal', { pan: this.#pan(gate) }); }
   }
   /** Sem parede entre os dois pontos? */
   #clear(a, b) { const d = this._c ??= new THREE.Vector3(); d.copy(b).sub(a); const l = d.length(); return this.sys.space.raycast({ origin: a, direction: d.divideScalar(l || 1) }, l) > l - .3; }
@@ -1549,13 +1635,58 @@ class Arena {
     }));
     m.position.copy(pos); if (normal) { m.position.addScaledVector(normal, .06); m.lookAt(this._a.copy(m.position).add(normal)); } else m.lookAt(this.sys.camera.position); m.scale.setScalar(r * 7); m.renderOrder = -1; this.root.add(m); this.portals.push({ m, t: 0 });
   }
+  /** Buraco na parede: racha, estoura, mostra a espessura e o espaço do outro lado, e depois se fecha. Sem parede, é um rasgo no ar. */
+  #breach(pos, color, r, normal) {
+    const m = new THREE.Mesh(this.geo.quad, new THREE.ShaderMaterial({
+      uniforms: { uO: { value: 0 }, uK: { value: 0 }, uG: { value: 1 }, uW: { value: normal ? .15 : .02 }, uS: { value: new THREE.Vector2(rand(0, 40), rand(0, 40)) }, uC: { value: new THREE.Color(color) }, uTime: { value: 0 } }, transparent: true, depthWrite: false, side: THREE.DoubleSide,
+      vertexShader: 'varying vec3 vP, vC, vW; void main(){ vP = position * 2.; vC = (inverse(modelMatrix) * vec4(cameraPosition, 1.)).xyz * 2.; vec4 w = modelMatrix * vec4(position, 1.); vW = w.xyz - cameraPosition; gl_Position = projectionMatrix * viewMatrix * w; }',
+      fragmentShader: /* glsl */`varying vec3 vP, vC, vW; uniform float uO, uK, uG, uW, uTime; uniform vec2 uS; uniform vec3 uC;
+        float h(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+        float n(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f); return mix(mix(h(i), h(i + vec2(1, 0)), f.x), mix(h(i + vec2(0, 1)), h(i + vec2(1, 1)), f.x), f.y); }
+        float h3(vec3 p) { p = fract(p * .3183 + .1); p *= 17.; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+        float R(vec2 p) { vec2 d = normalize(p + 1e-5); return uO * (.40 + .34 * n(d * 2.4 + uS) + .20 * n(d * 7. + uS)); }
+        void main() {
+          vec2 p = vP.xy; float r = length(p), e = R(p) - r; vec3 v = normalize(vP - vC), D = normalize(vW), c = vec3(0.); float a = 0.;
+          if (e > 0.) {
+            float deep = -1.; vec2 q = p; for (int i = 1; i <= 7; i++) { float z = uW * float(i) / 7.; q = p + v.xy / max(.08, abs(v.z)) * z; if (R(q) < length(q)) { deep = z / uW; break; } }
+            if (deep >= 0.) { vec2 b = vec2(atan(q.y, q.x) * 5., deep * 2.); float k = h(floor(b * vec2(1., 1.) + vec2(floor(b.y) * .5, 0.))); c = mix(vec3(.42, .20, .14), vec3(.62, .34, .24), k) * (.55 + .5 * n(q * 24.)); c = mix(c, vec3(.55, .52, .48), smoothstep(.42, .5, abs(fract(b.y) - .5))); c *= 1. - deep * .55; c += uC * deep * .55; }
+            else { vec3 g = D * 70.; float s = h3(floor(g)); c = vec3(.010, .012, .035) + smoothstep(.4, .0, length(fract(g) - .5)) * step(.975, s) * (.5 + .8 * fract(s * 91.)); g = D * 34.; s = h3(floor(g)); c += smoothstep(.3, .0, length(fract(g) - .5)) * step(.985, s) * vec3(.8, .9, 1.);
+              float w = n(D.xy * 5. + D.z * 3. + uTime * .05); c += uC * pow(w, 2.5) * .55 + vec3(.20, .08, .34) * n(D.yz * 4. + 9.) * .5; float sw = pow(max(0., 1. - r / max(uO * .5, .01)), 2.); c += uC * sw * .5 * uG; }
+            c += (uC + .35) * smoothstep(.05, .0, e) * (.25 + uG); a = 1.;
+          } else {
+            float A = atan(p.y, p.x), cr = 0.; for (int i = 0; i < 9; i++) { float f = float(i), t = f / 9. * 6.2832 + h(vec2(f, uS.x)) * .5, L = (.45 + .55 * h(vec2(f, uS.y))) * uK; float d = A - t - (n(vec2(r * 7., f * 3. + uS.x)) - .5) * .55; d = atan(sin(d), cos(d)); cr = max(cr, smoothstep(.013, .003, abs(d) * r) * smoothstep(L, L * .75, r)); }
+            float dust = smoothstep(.20, 0., -e) * step(.01, uO); c = mix(vec3(.05, .035, .03), uC * 1.4, uG * .75); a = max(cr * .92, dust * .38); c = mix(c, uC, dust * (1. - cr) * uG);
+          }
+          gl_FragColor = vec4(c, a * smoothstep(1., .9, r)); }`,
+    }));
+    m.position.copy(pos); if (normal) { m.position.addScaledVector(normal, .045); m.lookAt(this._a.copy(m.position).add(normal)); } else m.lookAt(this.sys.camera.position); m.scale.setScalar(clamp(r * 6.2, 1.1, 3.2)); m.renderOrder = -1; this.root.add(m);
+    this.holes.push({ m, t: 0, end: rand(7, 9), n: normal ? normal.clone() : m.getWorldDirection(new THREE.Vector3()), r, solid: !!normal, open: false }); const open = this.holes.filter(o => o.t < o.end); if (open.length > 5) open[0].end = open[0].t;
+    this.sys.sound.play('hit', { pan: this.#pan(pos) });
+  }
+  #burstWall(o) {
+    const at = o.m.position, R = o.m.scale.x * .26, side = this._a.set(o.n.z, 0, -o.n.x).normalize(), pan = this.#pan(at); this.sys.sound.play('crumble', { pan }); this.shake = Math.min(1.4, this.shake + .55); this.fx.burst(at, o.m.material.uniforms.uC.value, 26, 2.2, 50, .6, o.n);
+    if (!o.solid) return;
+    for (let i = 0; i < 16; i++) { const b = this.brickList[this.brick++ % this.brickList.length], a = rand(0, 6.28), q = Math.sqrt(Math.random()) * R; b.p.copy(at).addScaledVector(side, Math.cos(a) * q); b.p.y += Math.sin(a) * q; b.v.copy(o.n).multiplyScalar(rand(.9, 3.4)).addScaledVector(side, Math.cos(a) * rand(.2, 1.3)); b.v.y += rand(-.2, 1.7); b.w.set(rand(-9, 9), rand(-9, 9), rand(-9, 9)); b.r.set(rand(0, 6), rand(0, 6), rand(0, 6)); b.k = rand(.45, 1.25); b.t = rand(3, 5); }
+    for (let i = 0; i < 5; i++) { const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(), color: 0xa79a8e, transparent: true, opacity: 0, depthWrite: false })); s.position.copy(at).addScaledVector(side, rand(-R, R)); s.position.y += rand(-R, R); this.root.add(s); this.dusts.push({ m: s, t: 0, v: o.n.clone().multiplyScalar(rand(.25, .7)).setY(rand(-.1, .25)), s: rand(.7, 1.3) }); }
+  }
+  #holes(dt) {
+    for (const o of this.holes) {
+      o.t += dt; const U = o.m.material.uniforms, k = clamp((o.t - .26) / .22, 0, 1), shut = clamp((o.t - o.end) / .7, 0, 1); if (k > 0 && !o.open) { o.open = true; this.#burstWall(o); }
+      U.uK.value = clamp(o.t / .24, 0, 1) * (1 - shut); U.uO.value = (1 - (1 - k) ** 3) * (1 + Math.sin(k * Math.PI) * .12) * (1 - shut * shut); U.uG.value = .18 + Math.exp(-Math.max(0, o.t - .3) * 1.5) + shut * .8; U.uTime.value += dt;
+    }
+    for (const d of this.dusts) { d.t += dt / 1.7; d.m.position.addScaledVector(d.v, dt * (1 - d.t * .7)); d.m.scale.setScalar(d.s * (.35 + d.t * .9)); d.m.material.opacity = Math.sin(Math.min(1, d.t) * Math.PI) * .30; }
+    this.brickList.forEach((b, i) => {
+      if (b.t > 0) { b.t -= dt; if (!b.rest) { b.v.y -= 9.8 * dt; b.p.addScaledVector(b.v, dt); b.r.x += b.w.x * dt; b.r.y += b.w.y * dt; b.r.z += b.w.z * dt; if (b.p.y < .03 && b.v.y < 0) { b.p.y = .03; b.v.y *= -.28; b.v.x *= .55; b.v.z *= .55; b.w.multiplyScalar(.45); if (b.w.length() < .8) { b.rest = true; b.r.set(0, b.r.y, 0); } } } } else b.rest = false;
+      this._m.compose(b.p, this._q.setFromEuler(b.r), this._s.setScalar(b.t > 0 ? (b.k || 1) * Math.min(1, b.t * 2.5) : 0)); this.bricks.setMatrixAt(i, this._m);
+    }); this.bricks.instanceMatrix.needsUpdate = true;
+  }
   #nextWave() {
     const w = ++this.wave, q = [], add = (t, n) => { for (let i = 0; i < n; i++) q.push(t); };
     if (w % 5 === 0) { q.push('boss'); add('striker', 2 + w / 5); }
     else { add('scout', 3 + Math.floor(w * .8)); add('striker', Math.max(0, w - 1)); add('tank', Math.floor(w / 3)); }
     const first = q.shift(); q.sort(() => Math.random() - .5); this.queue = [first, ...q]; this.spawnT = .6;
     if (w > 1) this.hp = Math.min(100, this.hp + 25);
-    this.banner(w % 5 === 0 ? 'Sentinela' : `Onda ${w}`, w % 5 === 0 ? 'Mire na cabeça' : w === 1 ? (this.sys.space.room ? 'Eles saem das suas paredes' : 'Eles vêm da sua frente') : 'Escudo recuperado');
+    this.banner(w % 5 === 0 ? 'Sentinela' : `Onda ${w}`, w % 5 === 0 ? 'Mire na cabeça' : w === 1 ? (this.sys.space.room ? 'Eles vão arrombar as suas paredes' : 'Eles vêm da sua frente') : 'Escudo recuperado');
     this.sys.sound.play('wave'); this.sys.sound.setMusicLevel(Math.min(5, w));
   }
   #enemy(e, dt) {
@@ -1705,7 +1836,8 @@ class Arena {
   #clearWorld() {
     for (const e of this.enemies) this.#remove(e); this.enemies = [];
     for (const b of [...this.bullets]) this.#dropBullet(b);
-    for (const l of ['drops', 'portals', 'bolts', 'rings', 'marks']) { for (const o of this[l]) { this.root.remove(o.m); o.m.material.dispose(); } this[l] = []; }
+    for (const b of this.brickList) b.t = 0;
+    for (const l of ['drops', 'portals', 'bolts', 'rings', 'marks', 'holes', 'dusts']) { for (const o of this[l]) { this.root.remove(o.m); o.m.material.dispose(); } this[l] = []; }
   }
 
   /* ---- quadro ---- */
@@ -1775,6 +1907,7 @@ class Arena {
     }
     for (const [list, dur] of [[this.portals, 1.25], [this.rings, .5]]) for (const o of list) { o.t += dt / dur; o.m.material.uniforms.uT.value = Math.min(1, o.t); }
     const sweep = (l, dead) => { const gone = this[l].filter(dead); if (!gone.length) return; for (const o of gone) { this.root.remove(o.m); o.m.material.dispose(); } this[l] = this[l].filter(o => !dead(o)); };
+    this.#holes(dt); sweep('holes', o => o.t >= o.end + .7); sweep('dusts', o => o.t >= 1);
     for (const o of this.marks) { o.t += dt / 2.6; o.m.material.color.copy(CYAN).lerp(HOT, Math.min(1, o.t * 3)).multiplyScalar(Math.max(0, 1 - o.t)); }
     sweep('marks', o => o.t >= 1); sweep('portals', o => o.t >= 1); sweep('rings', o => o.t >= 1); sweep('drops', o => o.t <= 0);
     for (const b of this.bolts) {
@@ -1797,7 +1930,7 @@ class Arena {
     this.hurt = Math.max(0, (this.hurt || 0) - dt * 1.7); this.el.hurt.style.opacity = this.hurt * .85;
     for (const n of this.nums) if (n.t > 0) { n.t -= dt * 1.25; n.y -= dt * 62; const k = 1 - n.t, s = (k < .12 ? .5 + k * 5.5 : 1.1) * (n.big ? 1.05 : 1); n.e.style.transform = `translate(${n.x}px, ${n.y}px) translate(-50%, -50%) scale(${s})`; n.e.style.opacity = clamp(n.t * 2.4, 0, 1); }
     this.#arrows();
-    if ((this.paintT = (this.paintT || 0) - dt) <= 0) { this.paintT = .08; if (this.state !== 'menu') this.#paint(); }
+    if ((this.paintT = (this.paintT || 0) - dt) <= 0) { this.paintT = .08; if (this.state !== 'menu' && this.state !== 'wait') this.#paint(); }
   }
   #arrows() {
     const { W, H } = this.sys.view; let i = 0;
@@ -1813,23 +1946,69 @@ class Arena {
 
 /* ================================================================== 10. registro */
 
+/** Tudo o que aparece na Dock e na biblioteca. */
+const CATALOG = [
+  { id: 'questub', title: 'Questub', icon: 'play', color: 'g-red', group: 'Assistir e navegar', note: 'Vídeos do YouTube em tela gigante' },
+  { id: 'browser', title: 'Navegador', icon: 'globe', color: 'g-blue', group: 'Assistir e navegar', note: 'Sites em uma janela flutuante' },
+  { id: 'arena', title: 'Modo de Tiro VR', icon: 'gun', color: 'g-violet', group: 'Jogos', note: 'Robôs quebram a sua parede' },
+  { id: 'saber', title: 'Sabre no Ritmo', icon: 'saber', color: 'g-pink', group: 'Jogos', note: 'Corte os blocos na batida' },
+  { id: 'hoops', title: 'Basquete em Casa', icon: 'hoop', color: 'g-orange', group: 'Jogos', note: 'Uma cesta na sua parede' },
+  { id: 'pet', title: 'Bichinho', icon: 'paw', color: 'g-teal', group: 'Na sua sala', note: 'Anda pelo chão e sobe nos móveis' },
+  { id: 'gallery', title: 'Galeria', icon: 'photo', color: 'g-violet', group: 'Na sua sala', note: 'Suas fotos em quadros na parede' },
+  { id: 'notes', title: 'Notas', icon: 'note', color: 'g-orange', group: 'Na sua sala', note: 'Lembretes colados na sala' },
+  { id: 'sandbox', title: 'Sandbox 3D', icon: 'cube', color: 'g-orange', group: 'Na sua sala', note: 'Objetos com peso de verdade' },
+  { id: 'draw', title: 'Desenho Aéreo', icon: 'pen', color: 'g-pink', group: 'Na sua sala', note: 'Desenhe no ar com a mão' },
+  { id: 'scan', title: 'Escaneamento de sala', icon: 'scan', color: 'g-green', group: 'Na sua sala', note: 'Ensina a sala ao sistema' },
+  { id: 'worlds', title: 'Mundos e mãos', icon: 'world', color: 'g-blue', group: 'Sistema', note: 'Troque o cenário e o estilo das mãos' },
+  { id: 'voice', title: 'Comando de voz', icon: 'mic', color: 'g-red', group: 'Sistema', note: 'Peça falando' },
+  { id: 'widgets', title: 'Widgets', icon: 'widgets', color: 'g-teal', group: 'Sistema', note: 'Relógio, clima e calendário' },
+  { id: 'settings', title: 'Configurações', icon: 'gear', color: 'g-slate', group: 'Sistema', note: 'Som, mãos, altura e qualidade' },
+];
+/** Estes só são baixados quando alguém os abre. */
+const LATER = {
+  saber: () => import('./saber.js').then(m => m.Saber), hoops: () => import('./hoops.js').then(m => m.Hoops), pet: () => import('./pet.js').then(m => m.Pet),
+  gallery: () => import('./decor.js').then(m => m.Gallery), notes: () => import('./decor.js').then(m => m.Notes), voice: () => import('./voice.js').then(m => m.Voice),
+};
+
+/** Biblioteca: todos os apps, por assunto. */
+class Library {
+  constructor(sys) { this.sys = sys; }
+  open() {
+    const { sys } = this;
+    if (sys.wm.get('library')) return sys.wm.open({ id: 'library' });
+    const tile = a => { const ic = h('span', { class: `app-ic ${a.color}`, html: icon(a.icon) }); return h('button', { class: 'lib-app', 'aria-label': a.title, on: { click: () => { const el = ic; sys.launch(a.id, el); if (!['worlds', 'settings', 'widgets', 'voice'].includes(a.id)) setTimeout(() => sys.wm.get('library')?.close(), 60); } } }, ic, h('span', {}, h('b', { text: a.title }), h('small', { text: a.note }))); };
+    sys.wm.open({
+      id: 'library', title: 'Todos os apps', size: p => (p ? { w: 580, h: 820 } : { w: 900, h: 560 }),
+      content: h('div', { class: 'panel grow', style: { display: 'flex', 'flex-direction': 'column' } }, h('div', { class: 'win-head' }, h('h2', { text: 'Todos os apps' })),
+        h('div', { class: 'scroll lib', style: { flex: 1 } }, [...new Set(CATALOG.map(a => a.group))].flatMap(g => [h('h3', { text: g }), h('div', { class: 'lib-grid' }, CATALOG.filter(a => a.group === g).map(tile))]))),
+    });
+  }
+}
+
 export function createApps(sys) {
-  const apps = { scan: new RoomScan(sys), questub: new Questub(sys), arena: new Arena(sys), browser: new Browser(sys), sandbox: new Sandbox(sys), draw: new AirDraw(sys), widgets: new Widgets(sys), settings: new Settings(sys) };
-  return {
-    ...apps,
-    dock: [
-      { id: 'questub', title: 'Questub', icon: 'play', color: 'g-red' },
-      { id: 'arena', title: 'Modo de Tiro VR', icon: 'gun', color: 'g-violet' },
-      { id: 'browser', title: 'Navegador', icon: 'globe', color: 'g-blue' },
-      { id: 'sandbox', title: 'Sandbox 3D', icon: 'cube', color: 'g-orange' },
-      { id: 'draw', title: 'Desenho Aéreo', icon: 'pen', color: 'g-pink' },
-      { id: 'scan', title: 'Escaneamento de sala', icon: 'scan', color: 'g-green' },
-      { id: 'widgets', title: 'Widgets', icon: 'widgets', color: 'g-teal' },
-      { id: 'mode', title: 'Passthrough/VR', icon: 'vr', color: 'g-slate', action: () => sys.toggleMode() },
-    ],
-    launch: id => apps[id]?.open(),
+  const apps = { scan: new RoomScan(sys), questub: new Questub(sys), arena: new Arena(sys), browser: new Browser(sys), sandbox: new Sandbox(sys), draw: new AirDraw(sys), widgets: new Widgets(sys), settings: new Settings(sys), library: new Library(sys), worlds: new WorldsApp(sys) };
+  const info = Object.fromEntries([...CATALOG, { id: 'library', title: 'Todos os apps', icon: 'apps', color: 'g-slate' }].map(a => [a.id, a])), waiting = new Set();
+  const on = ids => ids.map(id => info[id]);
+  /** Devolve o app, baixando o código dele na primeira vez. */
+  const load = async id => {
+    if (apps[id] || !LATER[id]) return apps[id];
+    const App = await LATER[id](); return apps[id] ??= new App(sys);
+  };
+  return Object.assign(apps, {
+    info, load,
+    dock: [...on(['questub', 'arena', 'saber', 'hoops', 'pet', 'browser', 'library']), { id: 'mode', title: 'Passthrough/VR', icon: 'vr', color: 'g-slate', action: () => sys.toggleMode() }],
+    launch: async id => {
+      if (apps[id]?.open) return apps[id].open();
+      if (!LATER[id] || waiting.has(id)) return;
+      waiting.add(id);
+      try { return (await load(id)).open(); }
+      catch (e) { console.error('[app]', id, e); sys.toast('Não abriu', 'Verifique a internet e tente de novo.', 'warn'); }
+      finally { waiting.delete(id); }
+    },
+    /** Traz de volta os quadros e as notas que a pessoa deixou à vista. */
+    restore: () => { if (store.get('decor.has', false) && store.get('decor.keep', true)) load('gallery').then(a => a.restore()).catch(e => console.info('[decor]', e)); },
     onMode: mode => apps.settings.mode?.setValue(mode),
     onRecenter: () => {},
-    onRoom: room => apps.sandbox.onRoom(room),
-  };
+    onRoom: room => { apps.sandbox.onRoom(room); for (const id of ['pet', 'hoops', 'gallery', 'notes']) apps[id]?.onRoom?.(room); },
+  });
 }

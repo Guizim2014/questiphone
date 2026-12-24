@@ -464,11 +464,13 @@ export class HandTracker {
   }
 
   start(opts) { return this.engine.start(opts); }
+  /** Trava temporária (cinema): a câmera segue ligada, mas nenhuma mão é procurada. */
+  setLocked(on) { this.locked = on; if (on) for (const h of this.hands) { if (h.visible) h.lose(); h.events.length = 0; } }
   setEnabled(on) { this.enabled = on; if (!on) for (const h of this.hands) if (h.visible) h.lose(); }
 
   /** Aceita um resultado no formato do HandLandmarker. */
   ingest(result, t) {
-    if (!this.enabled) return;
+    if (!this.enabled || this.locked) return;
     const { W, H } = this.view, U = Math.max(W, H);
     const vw = this.video.videoWidth || W, vh = this.video.videoHeight || H;
     const scale = Math.max(W / vw, H / vh);                     // mesmo corte do object-fit: cover
@@ -530,7 +532,7 @@ export class HandTracker {
   }
 
   update(dt, now) {
-    if (this.enabled) this.engine.pump(now);
+    if (this.enabled && !this.locked) this.engine.pump(now);
     // Em aparelhos lentos, a tolerância acompanha o intervalo entre detecções para a mão não piscar.
     const hz = this.engine.stats.hz, grace = hz > .5 ? clamp(2600 / hz, LOST_GRACE_MS, 1200) : LOST_GRACE_MS;
     for (const h of this.hands) h.update(dt, now, this.view, grace);
@@ -556,8 +558,9 @@ const CAPSULE_VERT = /* glsl */`
   attribute vec3 iA, iB;
   attribute vec4 iP;
   uniform float uInflate;
-  varying vec3 vN, vPos; varying float vF;
+  varying vec3 vN, vPos; varying float vF, vT;
   void main() {
+    vT = aT;
     vec3 ax = iB - iA; float L = length(ax); ax = L > 1e-5 ? ax / L : vec3(0., 1., 0.);
     vec3 u = normalize(abs(ax.y) < .9 ? cross(ax, vec3(0., 1., 0.)) : cross(ax, vec3(1., 0., 0.)));
     vec3 w = cross(u, ax);
@@ -589,6 +592,54 @@ function capsuleGeometry(rings = 4, seg = 12) {
   return g;
 }
 
+/** Estilos de mão: contorno normal, contorno na pinça, brilho e cor das faíscas. */
+const STYLES = {
+  quest: { id: 0, line: [.80, .96, 1], pinch: [.35, .72, 1], glow: [.35, .78, 1], sparks: [[.45, .8, 1], [1, 1, 1]] },
+  neon: { id: 1, line: [1, .25, .85], pinch: [.2, 1, 1], glow: [1, .1, .75], sparks: [[1, .2, .8], [.1, 1, 1]] },
+  robot: { id: 2, line: [.32, .36, .42], pinch: [1, .6, .15], glow: [1, .5, .1], sparks: [[1, .62, .15], [1, .95, .6]] },
+  ghost: { id: 3, line: [.75, 1, .9], pinch: [1, 1, 1], glow: [.45, 1, .8], sparks: [[.6, 1, .85], [1, 1, 1]] },
+  galaxy: { id: 4, line: [.72, .45, 1], pinch: [1, .6, .95], glow: [.5, .25, 1], sparks: [[.65, .4, 1], [1, .55, .9]] },
+};
+const BODY = /* glsl */`
+  float h2(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+  void main() {
+    vec3 N = normalize(vN), V = normalize(-vPos); float f = pow(1. - abs(dot(N, V)), 2.2), fade = smoothstep(0., .5, vF), a; vec3 c;
+    if (uStyle == 1) {
+      c = mix(vec3(1., .12, .72), vec3(.08, .95, 1.), .5 + .5 * sin(vPos.y * 26. + vPos.x * 17. + uTime * 1.6)); c *= .8 + f; a = .10 + f * .8 + .10 * smoothstep(.85, 1., sin(vPos.y * 90. - uTime * 7.));
+    } else if (uStyle == 2) {
+      vec3 L = normalize(vec3(.35, .8, .55)); float d = max(dot(N, L), 0.), s = pow(max(dot(reflect(-L, N), V), 0.), 36.), joint = smoothstep(.17, .11, min(vT, 1. - vT)), seam = smoothstep(.045, .025, abs(vT - .5));
+      c = mix(vec3(.55, .60, .68), vec3(.10, .115, .15), joint) * (.30 + .8 * d) + s * .85 + f * vec3(.18, .30, .42); c = mix(c, vec3(1., .52, .10) * (1.1 + uPinch * .7 + .25 * sin(uTime * 4.)), seam); a = .97; fade = smoothstep(0., .25, vF);
+    } else if (uStyle == 3) {
+      float w = sin(vPos.x * 70. + uTime * 1.7) * sin(vPos.y * 55. - uTime * 1.2) * sin(vPos.z * 60. + uTime); c = mix(vec3(.50, 1., .84), vec3(1.), f); a = .11 + f * .6 + w * .12; fade *= .75 + .25 * sin(uTime * 1.3);
+    } else if (uStyle == 4) {
+      vec2 q = gl_FragCoord.xy / 9., i = floor(q); float r = h2(i), st = step(.9, r) * smoothstep(.42, .0, length(fract(q) - .5)) * (.5 + .5 * sin(uTime * 3. + r * 60.));
+      float n = .5 + .5 * sin(vPos.x * 34. + sin(vPos.y * 27. + uTime * .5) * 1.7), m = .5 + .5 * sin(vPos.y * 38. - uTime * .7 + n * 2.); c = mix(vec3(.07, .03, .24), vec3(.62, .13, .62), n * n); c = mix(c, vec3(.10, .34, .92), m * m * .7) + st * 1.3 + f * vec3(.62, .40, 1.) * .8; a = .88;
+    } else { c = mix(vec3(.36, .74, 1.), vec3(.88, .98, 1.), f); a = .13 + f * .5; }
+    gl_FragColor = vec4(c, a * fade * uAlpha);
+  }`;
+
+/** Faíscas e anel do portal, no espaço da câmera, por cima de tudo. */
+class Sparks {
+  constructor(scene, n = 420) {
+    this.n = n; this.i = 0; this.live = 0; this.p = new Float32Array(n * 3); this.v = new Float32Array(n * 3); this.c = new Float32Array(n * 3); this.a = new Float32Array(n * 2); this.t = new Float32Array(n * 2);
+    const g = new THREE.BufferGeometry(), at = (k, a, s) => g.setAttribute(k, new THREE.BufferAttribute(a, s).setUsage(THREE.DynamicDrawUsage)); at('position', this.p, 3); at('aC', this.c, 3); at('aA', this.a, 2);
+    this.uPx = { value: 600 };
+    this.mesh = new THREE.Points(g, new THREE.ShaderMaterial({
+      uniforms: { uPx: this.uPx }, transparent: true, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending,
+      vertexShader: 'attribute vec3 aC; attribute vec2 aA; uniform float uPx; varying vec4 vC; void main(){ vC = vec4(aC, aA.x); gl_PointSize = aA.x > 0. ? min(40., aA.y * uPx / max(.05, -position.z)) : 0.; gl_Position = projectionMatrix * vec4(position, 1.); }',
+      fragmentShader: 'varying vec4 vC; void main(){ float d = length(gl_PointCoord - .5) * 2., g = pow(max(0., 1. - d), 1.9); gl_FragColor = vec4(mix(vC.rgb, vec3(1.), g * .8), g * vC.a); }',
+    }));
+    this.mesh.frustumCulled = false; this.mesh.renderOrder = 15; scene.add(this.mesh);
+  }
+  emit(x, y, z, vx, vy, vz, c, size, life) { const i = this.i; this.i = (i + 1) % this.n; this.p.set([x, y, z], i * 3); this.v.set([vx, vy, vz], i * 3); this.c.set(c, i * 3); this.a[i * 2 + 1] = size; this.t[i * 2] = this.t[i * 2 + 1] = life; this.live = Math.max(this.live, life); }
+  burst(x, y, z, colors, n, speed, size, life) { for (let k = 0; k < n; k++) { const a = Math.random() * TAU, u = Math.random() * 2 - 1, r = Math.sqrt(1 - u * u), s = speed * (.25 + Math.random() * .75); this.emit(x, y, z, Math.cos(a) * r * s, u * s + speed * .25, Math.sin(a) * r * s * .5, colors[k % colors.length], size * (.5 + Math.random()), life * (.5 + Math.random() * .6)); } }
+  update(dt) {
+    if ((this.mesh.visible = this.live > 0) === false) return; this.live -= dt; const { p, v, a, t } = this, drag = Math.exp(-3 * dt);
+    for (let i = 0; i < this.n; i++) { if (t[i * 2] <= 0) { a[i * 2] = 0; continue; } t[i * 2] -= dt; const o = i * 3; v[o] *= drag; v[o + 1] = v[o + 1] * drag - .55 * dt; v[o + 2] *= drag; p[o] += v[o] * dt; p[o + 1] += v[o + 1] * dt; p[o + 2] += v[o + 2] * dt; a[i * 2] = Math.max(0, t[i * 2] / t[i * 2 + 1]); }
+    const g = this.mesh.geometry.attributes; g.position.needsUpdate = g.aC.needsUpdate = g.aA.needsUpdate = true;
+  }
+}
+
 export class HandRenderer {
   constructor(canvas) {
     this.renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, stencil: true, premultipliedAlpha: true });
@@ -597,7 +648,30 @@ export class HandRenderer {
     this.camera = new THREE.PerspectiveCamera(60, 1, .02, 30);
     this.canvas = canvas;
     this.shown = true;
+    this.uStyle = { value: 0 }; this.uTime = { value: 0 }; this.lines = { line: { value: new THREE.Vector3() }, pinch: { value: new THREE.Vector3() }, glow: { value: new THREE.Vector3() } }; this.setStyle('quest');
     this.models = { left: this.#build(0), right: this.#build(1) };
+    this.fx = new Sparks(this.scene); this.sparks = true; this.was = {}; this.last = 0;
+    // Anel de fogo do portal: um retângulo do tamanho da tela, só desenhado durante a troca de ambiente.
+    this.ring = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({
+      uniforms: { uC: { value: new THREE.Vector2() }, uR: { value: 0 }, uK: { value: 0 }, uTime: this.uTime, uSize: { value: new THREE.Vector2(1, 1) }, uA: { value: new THREE.Vector3(1, .55, .15) }, uB: { value: new THREE.Vector3(.3, .7, 1) } }, transparent: true, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending,
+      vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }',
+      fragmentShader: /* glsl */`varying vec2 vUv; uniform vec2 uC, uSize; uniform float uR, uK, uTime; uniform vec3 uA, uB;
+        float h(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+        float n(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f); return mix(mix(h(i), h(i + vec2(1, 0)), f.x), mix(h(i + vec2(0, 1)), h(i + vec2(1, 1)), f.x), f.y); }
+        void main() {
+          vec2 p = vec2(vUv.x, 1. - vUv.y) * uSize - uC; float d = length(p), a = atan(p.y, p.x); vec2 q = vec2(cos(a), sin(a));
+          float w = n(q * 3. + vec2(uTime * 2.2, -uTime)) * 13. + n(q * 9. - uTime * 3.) * 7. - 9., e = d - uR + w;
+          float core = exp(-e * e / 26.), fire = exp(-abs(e) / 17.) * (.35 + .9 * n(vec2(a * 9. + uTime * 5., d * .05 - uTime * 6.))), halo = exp(-abs(e) / 58.) * .24;
+          vec3 c = mix(uA, uB, .5 + .5 * sin(a * 2. + uTime * 4.)); vec3 o = c * (fire + halo) + mix(c, vec3(1.), .8) * core; float m = clamp(max(o.r, max(o.g, o.b)), .0001, 1.); gl_FragColor = vec4(o / m, m * uK);   // alfa = brilho: o que não brilha fica transparente
+        }`,
+    }));
+    this.ring.frustumCulled = false; this.ring.renderOrder = 16; this.ring.visible = false; this.scene.add(this.ring);
+  }
+  setStyle(name) { const s = this.style = STYLES[name] || STYLES.quest; this.uStyle.value = s.id; for (const k in this.lines) this.lines[k].value.fromArray(s[k]); }
+  /** Anel do portal em (x, y), raio r em pixels; k vai de 0 a 1. null apaga. */
+  portal(o, view) {
+    this.ring.visible = !!o; if (!o) return; const u = this.ring.material.uniforms; u.uC.value.set(o.x, o.y); u.uR.value = o.r; u.uK.value = o.k; u.uSize.value.set(view.W, view.H); if (o.colors) { u.uA.value.fromArray(o.colors[0]); u.uB.value.fromArray(o.colors[1]); }
+    for (let i = 0; i < 7; i++) { const a = Math.random() * TAU, c = Math.cos(a), s = Math.sin(a), x = (o.x + c * o.r - view.W / 2) / view.f, y = -(o.y + s * o.r - view.H / 2) / view.f, k = .35 + Math.random() * .7; this.fx.emit(x, y, -1, -s * k + c * .2, -c * k - s * .2, 0, (o.colors || STYLES.robot.sparks)[i % 2], .02, .55); }
   }
 
   #build(order) {
@@ -613,8 +687,8 @@ export class HandRenderer {
     const group = new THREE.Group(), uAlpha = { value: 0 }, uPinch = { value: 0 };
     const add = (inflate, frag, opts, ro) => {
       const m = new THREE.ShaderMaterial({
-        uniforms: { uInflate: { value: inflate }, uAlpha, uPinch }, vertexShader: CAPSULE_VERT,
-        fragmentShader: `varying vec3 vN, vPos; varying float vF; uniform float uAlpha, uPinch; void main(){ ${frag} }`,
+        uniforms: { uInflate: { value: inflate }, uAlpha, uPinch, uStyle: this.uStyle, uTime: this.uTime, uLine: this.lines.line, uLine2: this.lines.pinch, uGlow: this.lines.glow }, vertexShader: CAPSULE_VERT,
+        fragmentShader: `varying vec3 vN, vPos; varying float vF, vT; uniform float uAlpha, uPinch, uTime; uniform int uStyle; uniform vec3 uLine, uLine2, uGlow; ${frag.includes('void main') ? frag : `void main(){ ${frag} }`}`,
         transparent: true, ...opts,
       });
       const mesh = new THREE.Mesh(geo, m);
@@ -625,13 +699,11 @@ export class HandRenderer {
     // 1) silhueta no stencil e na profundidade  2) corpo translúcido  3) contorno e dois halos,
     // cada um só onde o stencil ainda é zero: a união das cápsulas vira um contorno único.
     add(0, 'gl_FragColor = vec4(0.);', { colorWrite: false, stencilWrite: true, stencilRef: 1, stencilFunc: S.AlwaysStencilFunc, stencilZPass: S.ReplaceStencilOp }, 0);
-    add(0, `float f = pow(1. - abs(dot(normalize(vN), normalize(-vPos))), 2.2);
-            vec3 c = mix(vec3(.36, .74, 1.), vec3(.88, .98, 1.), f);
-            gl_FragColor = vec4(c, (.13 + f * .5) * smoothstep(0., .5, vF) * uAlpha);`, { depthWrite: false, depthFunc: S.LessEqualDepth }, 1);
+    add(0, BODY, { depthWrite: false, depthFunc: S.LessEqualDepth }, 1);
     const shell = { depthTest: false, depthWrite: false, stencilWrite: true, stencilRef: 0, stencilFunc: S.EqualStencilFunc, stencilZPass: S.IncrementStencilOp };
-    add(.0015, 'gl_FragColor = vec4(mix(vec3(.80, .96, 1.), vec3(.35, .72, 1.), uPinch), .95 * smoothstep(.05, .55, vF) * uAlpha);', shell, 2);
-    add(.0042, 'gl_FragColor = vec4(.35, .78, 1., .26 * smoothstep(.1, .6, vF) * uAlpha);', shell, 3);
-    add(.0080, 'gl_FragColor = vec4(.25, .66, 1., .11 * smoothstep(.1, .6, vF) * uAlpha);', shell, 4);
+    add(.0015, 'gl_FragColor = vec4(mix(uLine, uLine2, uPinch), .95 * smoothstep(.05, .55, vF) * uAlpha);', shell, 2);
+    add(.0042, 'gl_FragColor = vec4(uGlow, .26 * smoothstep(.1, .6, vF) * uAlpha);', shell, 3);
+    add(.0080, 'gl_FragColor = vec4(uGlow * .8, .11 * smoothstep(.1, .6, vF) * uAlpha);', shell, 4);
 
     const quad = new THREE.PlaneGeometry(1, 1);
     const glow = () => {
@@ -700,9 +772,17 @@ export class HandRenderer {
   }
 
   render(hands, view, pointerEnabled) {
-    const any = hands.some(h => h.alpha > .01);
+    const now = performance.now(), dt = Math.min(.05, (now - this.last) / 1000); this.last = now; this.uTime.value = (now / 1000) % 1000;
+    for (const h of hands) {
+      const c = h.cam, on = h.pinching && h.visible;
+      if (on && !this.was[h.side] && this.sparks) this.fx.burst((c[12] + c[24]) / 2, (c[13] + c[25]) / 2, (c[14] + c[26]) / 2, this.style.sparks, 20, .30, .0052, .5);
+      this.was[h.side] = on;
+    }
+    this.fx.uPx.value = view.f * this.renderer.getPixelRatio(); this.fx.update(dt);
+    const any = hands.some(h => h.alpha > .01) || this.fx.live > 0 || this.ring.visible;
     if (any !== this.shown) { this.shown = any; this.canvas.style.visibility = any ? 'visible' : 'hidden'; }
     if (!any) return;
+    if (!hands.length) for (const m of Object.values(this.models)) m.group.visible = false;
     for (const h of hands) this.#pose(this.models[h.side], h, view, pointerEnabled);
     this.renderer.render(this.scene, this.camera);
   }

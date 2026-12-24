@@ -12,7 +12,7 @@ const PLATE = '.panel, .dock-seg, .vk-seg, .win-bar';          // partes de um p
 const COVER = '.qt-pop, .qt-err, [data-cover]';                // cobrem o que está embaixo
 const SOLID = '.panel, .dock-seg, .vk-seg';
 const ALL = [TAPPABLE, PLATE, COVER, 'iframe', '.scroll', '.scroll-x'].join(', ');
-const FLAT = '#sheets, #toasts, #native-sheet, #tour, #home-btn, #arena-hud button, #scan-hud button';
+const FLAT = '#sheets, #toasts, #native-sheet, #tour, #home-btn, #cine-tip, #arena-hud button, #scan-hud button';
 const FRESH_MS = 140;
 
 const clipping = new WeakMap(), maps = new WeakMap();

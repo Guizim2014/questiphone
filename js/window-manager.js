@@ -14,6 +14,7 @@ import { TAPPABLE, pickAt } from './aim.js';
 /** Metros por pixel CSS dentro do espaço 3D. */
 export const PX = .0016;
 const MAX_WINDOWS = 3;
+const Z = new THREE.Vector3(0, 0, 1);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const damp = (cur, goal, lambda, dt) => cur + (goal - cur) * (1 - Math.exp(-lambda * dt));
 
@@ -57,6 +58,13 @@ const ICONS = {
   reload: '<path d="M19.600 12a7.600 7.600 0 11-2.300-5.400"/><path d="M19.800 3.600v4.200h-4.200"/>',
   external: '<path d="M10 5H6.400A1.900 1.900 0 004.500 6.900v10.700a1.900 1.900 0 001.900 1.900h10.700a1.900 1.900 0 001.900-1.900V14M13.600 4.500h5.900v5.900M19 5l-8 8"/>',
   trash: '<path d="M4.600 7h14.800M9.400 7V4.600h5.200V7M6.600 7l.9 12.600h9L17.400 7M10.300 10.800v5M13.700 10.800v5"/>',
+  lock: '<rect x="5" y="10.6" width="14" height="9.800" rx="2.800"/><path d="M8.200 10.600V7.800a3.800 3.800 0 017.600 0v2.800M12 14.400v2.200"/>', fill: '<rect x="2.800" y="6" width="18.400" height="12" rx="2.400"/><path d="M9.600 10L6.600 12l3 2M14.400 10l3 2-3 2"/>',
+  queue: '<path d="M4 6.400h12M4 11.400h12M4 16.400h7M18 13v6.400M14.800 16.200h6.400"/>', mini: '<rect x="2.800" y="4.800" width="18.400" height="14.400" rx="2.800"/><rect x="11.800" y="11.200" width="6.800" height="5.200" rx="1.200" fill="currentColor"/>', expand: '<path d="M13.600 4.800h5.600v5.600M10.400 19.200H4.800v-5.600M19 5l-6 6M5 19l6-6"/>',
+  mic: '<rect x="9" y="3" width="6" height="11.200" rx="3"/><path d="M5.600 11.600a6.400 6.400 0 0012.800 0M12 18v3"/>', apps: '<rect x="4" y="4" width="6.400" height="6.400" rx="2"/><rect x="13.600" y="4" width="6.400" height="6.400" rx="2"/><rect x="4" y="13.600" width="6.400" height="6.400" rx="2"/><path d="M16.800 13.600v6.400M13.600 16.800H20"/>',
+  saber: '<path d="M10 14L20 4M4 20l3.400-3.400M6.600 13.600l3.800 3.800M14.600 14.600l5 5M4.400 4.400l5 5"/>', hoop: '<rect x="3.600" y="3.600" width="16.800" height="10.400" rx="2"/><ellipse cx="12" cy="12.600" rx="4.400" ry="1.300"/><path d="M8 13.200l1.200 6.600M16 13.200l-1.200 6.600M10.600 14l2.800 5.800M13.400 14l-2.800 5.800"/>',
+  paw: '<path d="M12 12.200c2.600 0 5 2.800 5 5.200 0 1.800-1.400 2.600-2.800 2.200-1.400-.4-3-.4-4.400 0-1.400.4-2.800-.4-2.800-2.200 0-2.400 2.400-5.200 5-5.200z"/><ellipse cx="6" cy="10.600" rx="1.600" ry="2"/><ellipse cx="18" cy="10.600" rx="1.600" ry="2"/><ellipse cx="9.400" cy="6.400" rx="1.600" ry="2.200"/><ellipse cx="14.600" cy="6.400" rx="1.600" ry="2.200"/>',
+  photo: '<rect x="3.400" y="4.600" width="17.200" height="14.800" rx="3"/><circle cx="8.600" cy="9.600" r="1.700"/><path d="M4 17.400l5-4.600 3.200 2.800 3.600-3.800 4.600 4.600"/>', note: '<path d="M5 4.600h14v9.800L14 19.400H5z"/><path d="M19 14.400h-5v5M8.400 9h7M8.400 12.400h4"/>',
+  world: '<circle cx="12" cy="12" r="5.800"/><path d="M6.600 9.800C3.600 11.800 2 14 2.800 15.200c1.200 1.900 6.600.7 11.800-2.500S22.200 6.400 21.200 4.800c-.7-1.100-3.200-1-6.200 0"/>', moon: '<path d="M20 14.2A8.2 8.2 0 0 1 9.8 4a8.2 8.2 0 1 0 10.2 10.2z"/>', bone: '<path d="M7.200 9.400a2.300 2.300 0 10-3.400 2.800 2.300 2.300 0 103 3.200l7.800-4.600a2.300 2.300 0 103.800-2 2.300 2.300 0 10-3.200-3.600z"/>',
   undo: '<path d="M8.400 5L4.400 9l4 4"/><path d="M4.600 9h9.600a5 5 0 010 10H9"/>',
   keyboard: '<rect x="2.600" y="6" width="18.800" height="12" rx="2.600"/><path d="M6.400 10h.1M9.600 10h.1M12.800 10h.1M16 10h.1M8 14h8"/>',
   clipboard: '<rect x="5.400" y="4.800" width="13.200" height="16" rx="2.600"/><path d="M9.200 4.800V3.200h5.600v1.600M9 11h6M9 15h4"/>',
@@ -183,7 +191,7 @@ export class SpatialPanel {
     this.object = new StageObject(el);
     this.now = { yaw: 0, pitch: 0, dist: 2, scale: .84 };
     this.goal = { yaw: 0, pitch: 0, dist: 2, scale: 1 };
-    this.shown = false; this.object.visible = false;
+    this.shown = false; this.object.visible = false; this.lock = null;
     this._e = new THREE.Euler(0, 0, 0, 'YXZ');
     sys.cssScene.add(this.object);
   }
@@ -192,30 +200,40 @@ export class SpatialPanel {
     this.goal.yaw = this.now.yaw + wrapPi(this.goal.yaw - this.now.yaw);     // caminho mais curto
     if (instant) Object.assign(this.now, this.goal);
   }
-  show(on, instant = false) {
+  /** from: pose de onde o painel sai (ao abrir) ou para onde vai (ao fechar), como o ícone do app. */
+  show(on, instant = false, from = null) {
     if (on === this.shown) return;
     this.shown = on;
     clearTimeout(this._t);
     if (on) {
       this.object.visible = true;
       this.el.classList.add('fading');
-      if (!instant) this.now.scale = .84;
+      if (from) Object.assign(this.now, from); else if (!instant) this.now.scale = .84;
       requestAnimationFrame(() => requestAnimationFrame(() => this.shown && this.el.classList.remove('fading')));
       this.goal.scale = 1;
     } else {
       this.el.classList.add('fading');
-      this.goal.scale = .86;
-      this._t = setTimeout(() => { this.object.visible = false; }, instant ? 0 : 270);
+      if (from) this.place(from); else this.goal.scale = .86;
+      this._t = setTimeout(() => { this.object.visible = false; }, instant ? 0 : from ? 330 : 270);
     }
   }
   update(dt) {
     if (!this.object.visible) return;
+    if (this.lock) { this.#fixed(dt); return; }
     const n = this.now, g = this.goal, eye = this.sys.camera.position;
     for (const k in g) n[k] = damp(n[k], g[k], this.lambda, dt);
     const cp = Math.cos(n.pitch);
     this.object.position.set(eye.x - Math.sin(n.yaw) * cp * n.dist, eye.y + Math.sin(n.pitch) * n.dist, eye.z - Math.cos(n.yaw) * cp * n.dist);
     this.object.quaternion.setFromEuler(this._e.set(n.pitch - this.tilt, n.yaw, 0));
     this.object.scale.setScalar(PX * n.scale);
+  }
+  /** Tela cheia: sai da pose da janela e gruda na tela, do tamanho dela. */
+  #fixed(dt) {
+    const L = this.lock, { camera, view, wm } = this.sys, o = this.object, d = wm.R * .8, q = (this._q ??= new THREE.Quaternion()).copy(camera.quaternion).multiply((this._r ??= new THREE.Quaternion()).setFromAxisAngle(Z, L.rot));
+    const p = (this._p ??= new THREE.Vector3()).set(0, 0, -d).applyQuaternion(camera.quaternion).add(camera.position), s = L.s * d / view.f;
+    L.k = Math.min(1, L.k + dt / .55); const k = L.k < .5 ? 4 * L.k ** 3 : 1 - (2 - 2 * L.k) ** 3 / 2;
+    o.position.lerpVectors(L.from.p, p, k); o.quaternion.slerpQuaternions(L.from.q, q, k); o.scale.setScalar(L.from.s + (s - L.from.s) * k);
+    o.flat = L.k >= 1 ? { s: L.s, rot: L.rot } : null;
   }
   dispose() { clearTimeout(this._t); this.sys.cssScene.remove(this.object); this.el.remove(); }
 }
@@ -225,7 +243,7 @@ export class SpatialPanel {
 class SpatialWindow {
   constructor(wm, opts) {
     Object.assign(this, { wm, id: opts.id, title: opts.title, opts });
-    this.moved = false; this.resized = false; this.minimized = false; this.theater = false;
+    this.moved = false; this.resized = false; this.minimized = false; this.theater = false; this.mini = false; this.home = null;
     this.stage = h('div', { class: 'win-stage' });
     this.el = h('section', { class: 'win', data: { app: opts.id }, role: 'dialog', 'aria-label': opts.title }, this.stage);
     this.stage.append(...[].concat(opts.content));
@@ -264,6 +282,7 @@ class SpatialWindow {
       move: p => {
         const a = sys.anglesAt(p.x, p.y);
         const goal = { yaw: a.yaw + off.yaw, pitch: clamp(a.pitch + off.pitch, -1.2, 1.2) };
+        if (this.mini) { this.follow = { yaw: wrapPi(goal.yaw - sys.gyro.yaw), pitch: goal.pitch - sys.gyro.pitch, own: true }; return; }
         // Aproximar ou afastar a mão traz ou empurra a janela.
         if (off.depth) goal.dist = clamp(off.dist * Math.pow(p.hand.depth / off.depth, 1.5), this.wm.R * .45, this.wm.R * 2.4);
         this.panel.place(goal); this.moved = true;
@@ -291,23 +310,23 @@ class SpatialWindow {
   focus() { this.wm.focus(this); }
   minimize() {
     if (this.minimized) return;
-    this.minimized = true; this.panel.show(false); this.opts.onMinimize?.();
+    this.minimized = true; this.panel.show(false, false, this.wm.homeOf(this)); this.opts.onMinimize?.();
     this.wm.sys.sound.play('close'); this.wm.arrange(); this.wm.changed();
   }
   restore() {
     this.minimized = false; this.moved = false;
     this.wm.makeRoom(this); this.wm.bringToCenter(this);
-    this.panel.show(true); this.opts.onRestore?.(); this.wm.sys.sound.play('open'); this.wm.changed();
+    this.panel.show(true, false, this.wm.born(this)); this.opts.onRestore?.(); this.wm.sys.sound.play('open'); this.wm.changed();
   }
   close() {
     if (this.closed) return;
     this.closed = true;
     if (this.theater) this.wm.sys.setTheater(null);
     this.opts.onClose?.();
-    this.panel.show(false);
+    this.panel.show(false, false, this.wm.homeOf(this));
     this.wm.sys.sound.play('close');
     this.wm.list = this.wm.list.filter(w => w !== this);
-    setTimeout(() => this.panel.dispose(), 290);
+    setTimeout(() => this.panel.dispose(), 350);
     this.wm.arrange(); this.wm.changed();
   }
 }
@@ -326,20 +345,37 @@ export class WindowManager {
   open(opts) {
     this.sys.windowOpened?.();
     const old = this.get(opts.id);
+    if (old?.mini) { old.opts.onExpand?.(); return old; }
     if (old) { old.minimized ? old.restore() : (old.moved = false, this.bringToCenter(old)); return old; }
     const win = new SpatialWindow(this, opts);
     this.makeRoom(win);
     this.list.unshift(win);
     this.arrange();
-    Object.assign(win.panel.now, win.panel.goal, { scale: .84 });
-    win.panel.show(!this.hidden);
+    const from = this.born(win);
+    Object.assign(win.panel.now, win.panel.goal, from || { scale: .84 });
+    win.panel.show(!this.hidden, false, from);
     this.focus(win); this.sys.sound.play('open'); this.changed();
     return win;
   }
 
+  /**
+   * A janela nasce do ícone que foi tocado e volta para ele ao fechar. O lugar é guardado em relação ao
+   * conjunto de janelas, porque a Dock pode já ter saído dali.
+   */
+  born(win) {
+    const o = this.sys.takeOrigin?.(); if (!o) return null;
+    win.home = { yaw: wrapPi(o.yaw - this.baseYaw), pitch: o.pitch - this.basePitch, dist: o.dist, px: o.px };
+    const splash = h('div', { class: `win-splash ${o.color}`, html: icon(o.icon), 'aria-hidden': 'true' }); win.el.append(splash); setTimeout(() => splash.remove(), 620);
+    return this.homeOf(win);
+  }
+  homeOf(win) {
+    const a = win.home; if (!a || win.mini) return null;
+    return { yaw: this.baseYaw + a.yaw, pitch: this.basePitch + a.pitch, dist: a.dist, scale: a.px / win.w * a.dist / (this.sys.view.f * PX) };
+  }
+
   /** Com 3 janelas abertas, a mais antiga vai para a Dock. */
   makeRoom(except) {
-    const others = this.visible.filter(w => w !== except);
+    const others = this.visible.filter(w => w !== except && !w.mini);
     while (others.length >= MAX_WINDOWS) { const w = others.pop(); w.minimized = true; w.panel.show(false); w.opts.onMinimize?.(); }
   }
   bringToCenter(win) {
@@ -363,7 +399,7 @@ export class WindowManager {
     this.R = f * PX / s; this.scale = s;
     // Centro do conjunto janela + barra; em retrato sobe para dar lugar à Dock.
     this.lift = portrait ? this.#hang(top, base.h * s / 2) : Math.atan(33 * s / f);
-    for (const w of this.list) if (!w.resized && !w.theater) w.applySize();
+    for (const w of this.list) if (!w.resized && !w.theater && !w.mini) w.applySize();
     this.arrange();
   }
 
@@ -376,6 +412,7 @@ export class WindowManager {
     let i = 0;
     const { H } = this.sys.view;
     for (const w of this.visible) {
+      if (w.mini) continue;
       if (w.theater || w.moved) { if (!w.opts.anchor) i++; continue; }
       if (w.opts.anchor === 'top') {           // paletas de ferramentas: no alto, sem ocupar vaga no arco
         const { top = 0, portrait } = this.sys.view, lift = this.#hang(portrait ? top + 58 : H * .04, w.h * this.scale / 1.8);
@@ -396,8 +433,6 @@ export class WindowManager {
     this.baseYaw = yaw; this.basePitch = pitch;
     for (const w of this.list) w.moved = false;
     this.arrange();
-    const t = this.list.find(w => w.theater);
-    if (t) this.fitTheater(t);
   }
 
   setHidden(on) {
@@ -408,24 +443,33 @@ export class WindowManager {
   setTheater(win, on) {
     win.theater = on; win.el.classList.toggle('theater', on);
     for (const w of this.visible) if (w !== win) w.panel.show(!on);
-    if (on) this.fitTheater(win);
-    else { win.applySize(); win.moved = false; this.arrange(); }
-  }
-  fitTheater(win) {
-    const { W, H, f, portrait } = this.sys.view;
-    const w = portrait ? 620 : 1180, hh = win.opts.theaterHeight?.(w) ?? w * 9 / 16 + 116;
-    win.applySize({ w, h: hh });
-    const s = Math.min(W * .99 / w, H * .98 / hh);
-    win.panel.place({ yaw: this.baseYaw, pitch: this.basePitch, dist: f * PX / s });
+    if (!on) { win.applySize(); win.moved = false; this.arrange(); }
   }
 
-  update(dt) { for (const w of this.list) w.panel.update(dt); }
+  /** Miniatura: sai do arco de janelas e acompanha o olhar num canto da vista. */
+  setMini(win, on) {
+    if (win.mini === on) return;
+    win.mini = on; win.moved = false; win.follow = null; win.el.classList.toggle('mini', on); win.panel.lambda = on ? 5 : 12;
+    win.applySize(on ? { w: MINI_W, h: MINI_W * 9 / 16 + 58 } : null);
+    if (!on) { this.makeRoom(win); this.bringToCenter(win); } else { if (this.focused === win) { this.focused = null; win.el.classList.remove('focus'); } this.arrange(); }
+    this.changed();
+  }
+  #corner(win) {
+    const { sys } = this, { view, gyro } = sys, c = Math.abs(Math.cos(gyro.roll)), s = Math.abs(Math.sin(gyro.roll)), W = view.W * c + view.H * s, H = view.H * c + view.W * s, k = this.scale;
+    // Mede pela quina de fora: longe do centro a tela plana estica tudo, e a conta pelo meio passava da borda.
+    const right = (W / 2 - 12 - view.inset * c) / view.f, high = (H / 2 - (view.portrait && c > .7 ? view.top + 62 : 14)) / view.f, side = Math.atan(right * Math.cos(Math.atan(high * Math.cos(Math.atan(right))))), half = Math.atan(win.w * k / 2 * Math.cos(side) / view.f), yaw = -Math.max(0, side - half);
+    const top = Math.atan(high * Math.cos(side)), tall = Math.atan(win.h * k / 2 * Math.cos(yaw) / view.f);
+    const o = win.follow?.own ? win.follow : { yaw, pitch: Math.max(0, top - tall) };
+    win.panel.place({ yaw: gyro.yaw + o.yaw, pitch: clamp(gyro.pitch + o.pitch, -1.4, 1.4), dist: this.R * .82, scale: .82 * Math.cos(o.yaw) * Math.cos(o.pitch) });
+  }
+
+  update(dt) { for (const w of this.list) { if (w.mini && !w.closed) this.#corner(w); w.panel.update(dt); } }
 }
 
 /* ------------------------------------------------------------------ interação */
 
 const HAND_REACH = 34, HAND_STICK = 11, FINGER_REACH = 14;       // tolerância em volta de cada botão, em pixels da tela
-const DWELL_S = 1.1;
+const DWELL_S = 1.1, MINI_W = 440;
 
 export class InteractionManager {
   constructor(sys) {
@@ -447,7 +491,7 @@ export class InteractionManager {
       for (let i = events.length - 1; i >= 0; i--) if (this.sys.tour?.handEvent(events[i], hand)) events.splice(i, 1);
       if (state.gameCapture) { this.#release(p, true); this.#setHover(p, null); hand.hold = 0; hand.pointing = false; this.sys.arena?.handEvents(hand, events); continue; }
       hand.pointing = true;
-      if (hand.visible) this.#hover(p, hand, dt);
+      if (hand.visible) this.#hover(p, hand, dt); else p.over = null;
       for (const ev of events) {
         if (ev === 'appear') this.sys.sound.play('handOn');
         else if (ev === 'vanish') { this.#setHover(p, null); this.sys.sound.play('handOff'); }
@@ -466,11 +510,14 @@ export class InteractionManager {
     this.#inertia(dt);
   }
 
+  /** Alguma mão está com a mira sobre este elemento? */
+  over(el) { return Object.values(this.ptr).some(p => p.hand?.visible && p.over && el.contains(p.over)); }
+
   #hover(p, hand, dt) {
     if (p.down) return;
     if ((this.tick + (hand.side === 'left' ? 1 : 0)) % 2 === 0) {       // um teste a cada dois quadros por mão
       const { el, tap, snap } = pickAt(this.sys, p.x, p.y, { reach: HAND_REACH, stick: HAND_STICK, keep: p.hover });
-      this.#setHover(p, tap);
+      this.#setHover(p, tap); p.over = el;
       const panel = el?.closest?.('#spatial');
       hand.snap = tap && !tap.matches('[data-drag]') ? snap : null;
       hand.hitDist = panel ? this.sys.wm.R * .97 : 2;

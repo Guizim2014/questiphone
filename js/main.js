@@ -17,6 +17,10 @@ import { NativeInput, VirtualKeyboard } from './virtual-keyboard.js';
 import { RoomSpace } from './space.js';
 import { createApps } from './apps.js';
 import { Tour, TOUR_VERSION } from './tour.js';
+import { Cinema } from './cinema.js';
+
+/** Apps que não encolhem o vídeo do Questub: ele mesmo, os que abrem por cima e os jogos, que o pausam. */
+const STAYS = new Set(['questub', 'settings', 'library', 'worlds', 'mode', 'voice', 'arena', 'saber', 'hoops', 'scan']);
 
 const $ = id => document.getElementById(id);
 const DEG = Math.PI / 180;
@@ -28,7 +32,11 @@ const CAMERA_FOV = 64;
 const DEFAULTS = {
   mode: 'mr', theme: 'sunset', volume: .8, ptBright: 1, smoothing: .5, cameraFov: CAMERA_FOV,
   eyeHeight: 1.6, hands: true, engine: 'auto', detail: 640, quality: 'auto', autoHide: true, dwell: false, tour: 0,
+  world: 'home', handStyle: 'quest', sparks: true, ambience: .5,
 };
+/** Cores do anel do portal que leva a cada lugar. */
+const GATE = { mr: [[.35, .75, 1], [.8, .95, 1]], home: [[1, .55, .15], [1, .85, .45]], space: [[.55, .3, 1], [.35, .7, 1]], sea: [[.1, .85, .8], [.4, 1, .75]], city: [[1, .25, .7], [.3, .75, 1]], snow: [[.6, .9, 1], [.35, 1, .7]] };
+const PORTAL_S = .9;
 
 /* ================================================================== ambiente */
 
@@ -248,6 +256,7 @@ class HomeEnvironment {
     pts.frustumCulled = false; pts.renderOrder = 4; this.group.add(pts);
   }
 
+  dispose() { /* o lago fica sempre na memória: é para onde se volta */ }
   setTheme(theme, instant) { this.nightGoal = theme === 'night' ? 1 : 0; if (instant) this.u.uNight.value = this.nightGoal; }
   update(dt) {
     this.u.uTime.value += dt;
@@ -273,7 +282,7 @@ class Dock {
     this.el = h('nav', { class: 'dock', 'aria-label': 'Menu universal' },
       h('div', { class: 'dock-seg l' }, status),
       center,
-      h('div', { class: 'dock-seg r' }, h('button', { class: 'app-ic g-slate', html: icon('recenter') + '<span class="tip">Recentrar visão</span>', 'aria-label': 'Recentrar visão', on: { click: () => sys.recenter() } })));
+      h('div', { class: 'dock-seg r' }, this.icons.voice = h('button', { class: 'app-ic g-red', html: icon('mic') + '<span class="tip">Comando de voz</span>', 'aria-label': 'Comando de voz', on: { click: () => sys.launch('voice') } }), h('button', { class: 'app-ic g-slate', html: icon('recenter') + '<span class="tip">Recentrar visão</span>', 'aria-label': 'Recentrar visão', on: { click: () => sys.recenter() } })));
     this.panel = new SpatialPanel(sys, this.el, { tilt: .16, lambda: 13 });
     this.#battery(); this.tick();
     setInterval(() => this.tick(), 5000);
@@ -296,13 +305,13 @@ class Dock {
     this.net.innerHTML = icon(navigator.onLine ? 'wifi' : 'nowifi');
   }
   refresh() {
-    for (const [id, el] of Object.entries(this.icons)) el.classList.toggle('running', !!this.sys.wm.get(id));
+    for (const [id, el] of Object.entries(this.icons)) el.classList.toggle('running', !!this.sys.wm.get(id) || (id === 'library' && this.sys.wm.list.some(w => !this.icons[w.id])));
     const mr = this.sys.state.mode === 'mr', m = this.icons.mode;
     m.innerHTML = icon(mr ? 'vr' : 'eye'); m.append(h('span', { class: 'tip', text: mr ? 'Sala virtual' : 'Passthrough' }));
     m.setAttribute('aria-label', mr ? 'Ir para a sala virtual' : 'Ativar passthrough');
   }
   layout(instant) {
-    const { W, H, f, portrait } = this.sys.view, w = portrait ? 580 : 1050, hh = portrait ? 220 : 104;
+    const { W, H, f, portrait } = this.sys.view, w = portrait ? 580 : 1136, hh = portrait ? 220 : 104;
     this.el.style.width = w + 'px';
     const s = Math.min((W - this.sys.view.inset * 2) * .9 / w, H * .21 / 104, .95);
     const down = H / 2 - hh * s / 2 - H * (portrait ? .035 : .05), angle = Math.atan(down / f);
@@ -350,20 +359,21 @@ class HorizonSystem {
     this.keyLight.position.set(2, 5, 1.5);
     this.scene.add(this.keyLight);
 
-    this.env = new HomeEnvironment();
+    this.env = this.home = new HomeEnvironment(); this.env.name = 'home';
     this.env.setTheme(this.settings.theme, true);
     this.scene.add(this.env.group);
 
     this.sound = new SoundFX(); this.sound.volume = this.settings.volume;
     this.gyro = new GyroscopeController(this.camera); this.gyro.smoothing = this.settings.smoothing;
     this.hands = new HandTracker(this.video);
-    this.handRenderer = new HandRenderer($('hands'));
+    this.handRenderer = new HandRenderer($('hands')); this.handRenderer.setStyle(this.settings.handStyle); this.handRenderer.sparks = this.settings.sparks;
     this.wm = new WindowManager(this);
     this.space = new RoomSpace(this);
     this.nativeInput = new NativeInput(this);
     this.keyboard = new VirtualKeyboard(this);
     this.apps = createApps(this);
     this.dock = new Dock(this);
+    this.cinema = new Cinema(this);                                  // antes da interação: no cinema, é quem recebe os toques
     this.interaction = new InteractionManager(this);
     this.tour = new Tour(this); this.handState = { k: 0, ready: false, failed: false };
     this.wm.onchange = () => this.dock.refresh();
@@ -385,6 +395,9 @@ class HorizonSystem {
     if (key === 'ptBright') this.video.style.setProperty('--pt-bright', value);
     if (key === 'theme') this.env.setTheme(value);
     if (key === 'quality') this.applyQuality();
+    if (key === 'handStyle') this.handRenderer.setStyle(value);
+    if (key === 'sparks') this.handRenderer.sparks = value;
+    if (key === 'ambience') this.sound.setAmbience(value);
     if (key === 'detail') this.hands.engine.detailSize = value;
     if (key === 'hands') { this.hands.setEnabled(value); if (value && this.hands.engine.mode === 'off') this.startHands(); }
     if (key === 'engine') this.startHands();
@@ -416,7 +429,10 @@ class HorizonSystem {
     await new Promise(r => setTimeout(r, 420));
     const intro = this.tour.intro();
 
+    this.sound.setAmbience(this.settings.ambience);
     this.setMode(this.state.camera ? this.settings.mode : 'vr', { instant: true, silent: true });
+    if (this.settings.world !== 'home') this.setWorld(this.settings.world, { enter: false });
+    this.apps.restore();
     $('hud').hidden = false; document.body.classList.remove('booting');
     $('boot').classList.add('leaving'); setTimeout(() => $('boot').remove(), 900);
     this.last = performance.now(); requestAnimationFrame(t => this.#loop(t));
@@ -476,7 +492,7 @@ class HorizonSystem {
 
   /* ---- tela e campo de visão ---- */
   #listeners() {
-    const onResize = () => { this.#viewport(); this.wm.relayout(); this.dock.layout(); if (this.keyboard.isOpen) this.keyboard.layout(); if (this.state.theater) this.wm.fitTheater(this.state.theater); };
+    const onResize = () => { this.#viewport(); this.wm.relayout(); this.dock.layout(); if (this.keyboard.isOpen) this.keyboard.layout(); this.cinema.fit(); };
     const settle = () => { if (document.activeElement?.tagName !== 'INPUT') onResize(); };
     addEventListener('resize', settle);
     new ResizeObserver(() => { const b = $('dim').getBoundingClientRect(); if (Math.abs(b.width - this.view.W) > 1 || Math.abs(b.height - this.view.H) > 1) settle(); }).observe($('dim'));
@@ -484,13 +500,13 @@ class HorizonSystem {
     document.addEventListener('visibilitychange', async () => {
       if (document.hidden) return;
       this.last = performance.now();
-      this.sound.ctx?.resume();
+      this.sound.resume();
       const track = this.video.srcObject?.getVideoTracks()[0];
       if (track?.readyState === 'ended') this.#reopenCamera(); else this.video.play().catch(() => {});
       try { this.wake = await navigator.wakeLock?.request('screen'); } catch { /* opcional */ }
     });
     // O iOS suspende o áudio após ligações e bloqueio de tela; qualquer toque o retoma.
-    addEventListener('pointerdown', () => { if (this.sound.ctx && this.sound.ctx.state !== 'running') this.sound.ctx.resume(); }, true);
+    addEventListener('pointerdown', e => { this.sound.resume(); this.lastTouch = { x: e.clientX, y: e.clientY, t: performance.now() }; }, true);
     $('home-btn').addEventListener('click', () => (this.arena ? this.arena.pause() : this.toggleMenu()));
     addEventListener('keydown', e => {
       if (e.target.tagName === 'INPUT') return;
@@ -504,7 +520,8 @@ class HorizonSystem {
     // Mede a própria camada: no iOS, innerHeight nem sempre bate com ela quando as barras do navegador
     // aparecem ou somem, e a mira desenhada ficaria longe do ponto clicado.
     const box = $('dim').getBoundingClientRect();
-    v.W = Math.round(box.width) || innerWidth; v.H = Math.round(box.height) || innerHeight; v.portrait = v.H > v.W;
+    v.W = Math.round(box.width) || innerWidth; v.H = Math.round(box.height) || innerHeight; const was = v.portrait; v.portrait = v.H > v.W;
+    if (was && !v.portrait && this.settings?.autoHide && this.wm?.list.length) this.dock?.hide();      // deitou o iPhone com um app aberto: a Dock ficaria por cima dele
     document.documentElement.classList.toggle('portrait', v.portrait);
     v.inset = $('safe').offsetWidth; v.top = $('safe').offsetHeight;     // recortes da tela do iPhone
     v.tight = v.portrait && v.H < 740;                                   // retrato com as barras do Safari: sem espaço para janela e Dock juntas
@@ -515,7 +532,7 @@ class HorizonSystem {
     const { W, H } = this.view, dpr = Math.min(devicePixelRatio || 1, [1, 1.5, 2][this.level]);
     this.renderer.setPixelRatio(dpr); this.renderer.setSize(W, H, false);
     this.handRenderer.resize(W, H, Math.min(devicePixelRatio || 1, this.level ? 2 : 1.25), this.camera.fov);
-    this.env.uPx.value = H * dpr / 720;
+    this.env.uPx.value = this.home.uPx.value = H * dpr / 720;
     this.#applyFocal();
   }
   /** Em MR, a lente virtual imita a real para as janelas ficarem presas à sala. Em VR, abre mais. */
@@ -561,37 +578,65 @@ class HorizonSystem {
     const changed = mode !== this.state.mode;
     this.state.mode = mode;
     if (!silent && changed) this.set('mode', mode);
-    const c = this.worldCanvas, wipe = $('wipe');
-    clearTimeout(this._modeT);
-    if (instant || !changed) { this.env.group.visible = mode === 'vr'; c.style.clipPath = ''; this.view.f = this.#focalGoal(); this.#applyFocal(); this.wm.relayout(); }
+    const c = this.worldCanvas;
+    if (instant || !changed) { this.gate = null; this.handRenderer.portal(null); this.env.group.visible = mode === 'vr'; c.style.clipPath = ''; this.view.f = this.#focalGoal(); this.#applyFocal(); this.wm.relayout(); }
     else {
       const vr = mode === 'vr';
-      this.sound.play(vr ? 'toVR' : 'toMR');
+      this.sound.play(vr ? 'toVR' : 'toMR'); this.sound.play('whoosh');
       if (vr) this.env.group.visible = true;
-      c.style.transition = 'none'; c.style.clipPath = `circle(${vr ? 0 : 76}% at 50% 50%)`;
-      void c.offsetWidth;
-      c.style.transition = 'clip-path .72s cubic-bezier(.35, 0, .2, 1)'; c.style.clipPath = `circle(${vr ? 76 : 0}% at 50% 50%)`;
-      wipe.className = ''; void wipe.offsetWidth; wipe.className = vr ? 'out' : 'in';
-      this._modeT = setTimeout(() => {
-        c.style.transition = 'none';
-        if (!vr) { this.env.group.visible = false; this.renderer.render(this.scene, this.camera); }
-        c.style.clipPath = '';
-      }, 740);
+      this.#portal(vr, this.env.name).then(ok => { if (!ok) return; if (!vr) { this.env.group.visible = false; this.renderer.render(this.scene, this.camera); } c.style.clipPath = ''; });
     }
     this.dock.refresh();
     this.apps.onMode?.(mode);
     return true;
   }
 
+  /** De onde o portal sai: a mão da pessoa, o último toque ou o centro. */
+  #hand() {
+    const { W, H } = this.view, U = Math.max(W, H), on = this.hands.hands.filter(x => x.visible).map(x => [x.shown[27] * U, x.shown[28] * U]);
+    if (on.length) return { x: clamp(on.reduce((s, p) => s + p[0], 0) / on.length, 0, W), y: clamp(on.reduce((s, p) => s + p[1], 0) / on.length, 0, H) };
+    const t = this.lastTouch; return t && performance.now() - t.t < 1500 ? { x: t.x, y: t.y } : { x: W / 2, y: H / 2 };
+  }
+  /** Abre (ou fecha) o mundo por um círculo com borda de fogo. Resolve false se outra troca começou no meio. */
+  #portal(open, to) {
+    this.gate?.done(false); const { W, H } = this.view, at = this.#hand(), R = Math.hypot(Math.max(at.x, W - at.x), Math.max(at.y, H - at.y)) + 30;
+    return new Promise(done => { this.gate = { ...at, R, open, t: 0, done, colors: GATE[open ? to : 'mr'] }; this.#gate(0); });
+  }
+  #gate(dt) {
+    const g = this.gate; if (!g) return; g.t = Math.min(1, g.t + dt / PORTAL_S);
+    const e = g.t < .5 ? 4 * g.t ** 3 : 1 - (2 - 2 * g.t) ** 3 / 2, r = g.R * (g.open ? e : 1 - e); this.worldCanvas.style.clipPath = `circle(${r.toFixed(1)}px at ${g.x.toFixed(1)}px ${g.y.toFixed(1)}px)`;
+    this.handRenderer.portal({ x: g.x, y: g.y, r, k: Math.min(1, g.t * 8, (1 - g.t) * 6), colors: g.colors }, this.view);
+    if (g.t >= 1) { this.gate = null; this.handRenderer.portal(null); g.done(true); }
+  }
+  /** Troca o mundo virtual. enter: já leva a pessoa para dentro dele. */
+  async setWorld(id, { enter = true } = {}) {
+    this.set('world', id); let next = this.home;
+    if (id !== 'home') {
+      try { const { makeWorld } = await import('./worlds.js'); if (this.settings.world !== id) return; next = this.env.name === id ? this.env : makeWorld(id, this); }
+      catch (e) { console.error('[mundo]', e); this.toast('Mundo indisponível', 'Verifique a internet e tente de novo.', 'warn'); return; }
+    }
+    const vr = this.state.mode === 'vr';
+    if (next !== this.env) {
+      next.name = id; next.setTheme(this.settings.theme, true); next.uPx.value = this.home.uPx.value;
+      next.group.visible = false; this.scene.add(next.group);
+      if (enter) this.toast('Abrindo o portal', 'Preparando o mundo…', 'world');
+      await this.renderer.compileAsync(next.group, this.camera, this.scene).catch(() => {});   // antes de abrir o portal, para não travar no meio
+      if (this.settings.world !== id) { next.group.removeFromParent(); if (next !== this.home) next.dispose(); return; }
+      if (vr && enter) { this.sound.play('toMR'); if (!await this.#portal(false, 'mr')) { next.dispose(); return; } }
+      const old = this.env; this.env = next; old.group.visible = false; if (old !== this.home) old.dispose();
+      if (vr) { next.group.visible = true; if (enter) { this.sound.play('whoosh'); if (await this.#portal(true, id)) this.worldCanvas.style.clipPath = ''; } }
+    }
+    if (!vr && enter) this.setMode('vr');
+  }
+
   setTheater(win) {
     const prev = this.state.theater;
     if (prev === win) return;
+    if (prev) this.cinema.exit();
     if (prev && !prev.closed) this.wm.setTheater(prev, false);
     else if (prev) for (const w of this.wm.visible) w.panel.show(true);
     this.state.theater = win;
-    document.body.classList.toggle('theater', !!win);
-    $('dim').style.opacity = win ? (this.state.mode === 'mr' ? .88 : .82) : 0;
-    if (win) { this.dock.hide(); this.keyboard.close(); this.wm.setTheater(win, true); }
+    if (win) { this.dock.hide(); this.keyboard.close(); this.wm.setTheater(win, true); this.cinema.enter(win); }
   }
 
   /* ---- menu, recentrar, avisos ---- */
@@ -600,10 +645,19 @@ class HorizonSystem {
     if (this.dock.isOpen) { this.dock.hide(); this.sound.play('menuClose'); }
     else { this.dock.summon(); this.sound.play('menuOpen'); }
   }
-  launch(id) {
-    this.keyboard.close();
+  /** el: o ícone tocado, de onde a janela vai nascer. */
+  launch(id, el = this.dock?.icons[id]) {
+    this.keyboard.close(); this.origin = this.#originOf(id, el);
+    if (!STAYS.has(id)) this.apps.questub.tuck();                    // o vídeo que está tocando vira miniatura no canto
     this.apps.launch(id);
+    setTimeout(() => { this.origin = null; }, 900);
   }
+  #originOf(id, el) {
+    const r = el?.isConnected && el.getBoundingClientRect(), a = this.apps.info[id]; if (!r?.width || !a) return null;
+    el.classList.remove('launching'); void el.offsetWidth; el.classList.add('launching'); setTimeout(() => el.classList.remove('launching'), 700);
+    const px = Math.max(r.width, r.height); return { ...this.anglesAt(r.left + r.width / 2, r.top + r.height / 2), dist: this.dock.panel.now.dist * .98, px, color: a.color, icon: a.icon };
+  }
+  takeOrigin() { const o = this.origin; this.origin = null; return o; }
   /** Chamado pelo gerenciador sempre que uma janela aparece: a Dock sai da frente. */
   windowOpened() {
     // A janela nasce onde a pessoa está olhando, não onde o iPhone estava ao entrar.
@@ -658,7 +712,7 @@ class HorizonSystem {
   unroll(dx, dy) { const c = Math.cos(this.gyro.roll), s = Math.sin(this.gyro.roll); return [dx * c + dy * s, -dx * s + dy * c]; }
   project(v) {
     const p = this._v.copy(v).sub(this.camera.position).applyQuaternion(this.camera.quaternion.clone().invert()), { W, H, f } = this.view;
-    return { x: W / 2 + p.x / -p.z * f, y: H / 2 - p.y / -p.z * f, front: p.z < 0, cx: p.x, cy: p.y };
+    return { x: W / 2 + p.x / -p.z * f, y: H / 2 - p.y / -p.z * f, front: p.z < 0, cx: p.x, cy: p.y, depth: -p.z };
   }
 
   /* ---- loop principal ---- */
@@ -679,6 +733,8 @@ class HorizonSystem {
     this.hands.update(dt, now);
     this.interaction.update(dt);
     for (const fn of this.updaters) fn(dt, now);
+    this.cinema.update(dt); this.#gate(dt);
+    this.sound.ambience(this.env.group.visible ? this.env.name : null, this.state.game || this.apps.questub.playing === true);
     if (this.env.group.visible) this.env.update(dt);
     this.sound.update();
 
