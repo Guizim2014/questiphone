@@ -6,7 +6,7 @@
  *   InteractionManager   transforma mãos e toques em cliques, arrastes e rolagem
  */
 import * as THREE from 'three';
-import { CSS3DObject } from 'three/addons/renderers/CSS3DRenderer.js';
+import { StageObject } from './stage.js';
 import { HOLD_MENU_S } from './hand-tracking.js';
 import { wrapPi } from './gyroscope.js';
 import { TAPPABLE, pickAt } from './aim.js';
@@ -180,7 +180,7 @@ export function segmented(options, value, onChange) {
 export class SpatialPanel {
   constructor(sys, el, { tilt = 0, lambda = 12 } = {}) {
     this.sys = sys; this.el = el; this.tilt = tilt; this.lambda = lambda;
-    this.object = new CSS3DObject(el);
+    this.object = new StageObject(el);
     this.now = { yaw: 0, pitch: 0, dist: 2, scale: .84 };
     this.goal = { yaw: 0, pitch: 0, dist: 2, scale: 1 };
     this.shown = false; this.object.visible = false;

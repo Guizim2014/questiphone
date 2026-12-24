@@ -6,7 +6,7 @@
  * Todas usam a mesma distância focal em pixels (view.f), então ficam alinhadas entre si.
  */
 import * as THREE from 'three';
-import { CSS3DRenderer } from 'three/addons/renderers/CSS3DRenderer.js';
+import { Stage } from './stage.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { SoundFX } from './sound-fx.js';
@@ -19,7 +19,7 @@ import { createApps } from './apps.js';
 import { Tour, TOUR_VERSION } from './tour.js';
 
 const $ = id => document.getElementById(id);
-const DEG = Math.PI / 180, CSS_SCALE = 400;
+const DEG = Math.PI / 180;
 const { clamp } = THREE.MathUtils;
 const damp = (a, b, l, dt) => a + (b - a) * (1 - Math.exp(-l * dt));
 
@@ -340,8 +340,7 @@ class HorizonSystem {
     this.renderer = new THREE.WebGLRenderer({ canvas: this.worldCanvas, alpha: true, antialias: true, powerPreference: 'high-performance' });
     this.renderer.setClearColor(0, 0);
     this.worldCanvas.addEventListener('webglcontextlost', e => { e.preventDefault(); this.toast('O gráfico foi interrompido', 'Recarregue a página se a imagem não voltar.', 'warn'); });
-    // Janelas em escala de pixels, não de metros: em metros, o Safari arredonda posições e o toque erra o alvo.
-    this.cssRenderer = new CSS3DRenderer({ element: $('spatial') }); this.cssScene.scale.setScalar(CSS_SCALE); this.cssCamera = new THREE.PerspectiveCamera();
+    this.stage = new Stage($('spatial'));
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), .04).texture;
@@ -427,6 +426,7 @@ class HorizonSystem {
     await intro;
     if (this.settings.tour < TOUR_VERSION) await this.tour.run();
     this.recenter(true); this.dock.summon(); this.sound.play('menuOpen');
+    setTimeout(() => this.apps.questub.warm(), 900);
     if (!this.state.camera) this.toast('Sem câmera', this.#cameraError(camera), 'warn', { ms: 9000 });
     if (!this.gyro.active) setTimeout(() => this.hint(gyro === 'denied' ? 'Movimento negado. Arraste a tela para olhar ao redor.' : 'Arraste a tela para olhar ao redor.', 6000), 900);
   }
@@ -508,7 +508,7 @@ class HorizonSystem {
     document.documentElement.classList.toggle('portrait', v.portrait);
     v.inset = $('safe').offsetWidth; v.top = $('safe').offsetHeight;     // recortes da tela do iPhone
     v.tight = v.portrait && v.H < 740;                                   // retrato com as barras do Safari: sem espaço para janela e Dock juntas
-    this.cssRenderer.setSize(v.W, v.H);
+    this.stage.setSize(v.W, v.H);
     this.#sizeCanvases();
   }
   #sizeCanvases() {
@@ -684,8 +684,7 @@ class HorizonSystem {
 
     if (!this.state.game) {
       this.wm.update(dt); this.dock.panel.update(dt); this.keyboard.update(dt);
-      const c = this.cssCamera; c.position.copy(this.camera.position).multiplyScalar(CSS_SCALE); c.quaternion.copy(this.camera.quaternion); c.projectionMatrix.copy(this.camera.projectionMatrix);
-      this.cssRenderer.render(this.cssScene, c);
+      this.stage.render(this.cssScene, this.camera, this.view.f);
     }
     this.renderer.render(this.scene, this.camera);
     this.handRenderer.render(this.state.gameCapture ? [] : this.hands.hands, this.view, true);

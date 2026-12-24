@@ -42,6 +42,9 @@ function openSheet(card) {
 /* ================================================================== 2. YouTube Data API */
 
 const DAILY_QUOTA = 10000;
+// Só os campos usados: a resposta completa traz descrições e etiquetas de cada vídeo, dezenas de vezes maior.
+const VIDEO_FIELDS = 'nextPageToken,items(id,snippet(title,channelTitle,channelId,categoryId,publishedAt,liveBroadcastContent),contentDetails(duration,projection),statistics/viewCount)';
+const SNAP = 'qt.snap:', SNAP_MS = 864e5;
 const COST = { videos: 1, channels: 1, playlistItems: 1, commentThreads: 1, search: 100 };
 const FEED_PREFIX = 'qt.feed:';
 
@@ -120,16 +123,16 @@ class YouTubeAPI {
   }
 
   async popular(categoryId, pageToken) {
-    const r = await this.call('videos', { part: 'snippet,contentDetails,statistics', chart: 'mostPopular', regionCode: 'BR', hl: 'pt_BR', maxResults: 20, videoCategoryId: categoryId, pageToken });
+    const r = await this.call('videos', { part: 'snippet,contentDetails,statistics', chart: 'mostPopular', regionCode: 'BR', hl: 'pt_BR', maxResults: 20, videoCategoryId: categoryId, pageToken, fields: VIDEO_FIELDS });
     return { items: r.items.map(YouTubeAPI.video), next: r.nextPageToken || null };
   }
   async search(params, pageToken) {
-    const r = await this.call('search', { part: 'snippet', type: 'video', videoEmbeddable: 'true', safeSearch: 'moderate', regionCode: 'BR', relevanceLanguage: 'pt', maxResults: 50, ...params, pageToken });
+    const r = await this.call('search', { part: 'snippet', type: 'video', videoEmbeddable: 'true', safeSearch: 'moderate', regionCode: 'BR', relevanceLanguage: 'pt', maxResults: 50, fields: 'nextPageToken,items/id/videoId', ...params, pageToken });
     return { items: await this.byIds(r.items.map(i => i.id.videoId).filter(Boolean)), next: r.nextPageToken || null };
   }
   async byIds(ids) {
     if (!ids.length) return [];
-    const r = await this.call('videos', { part: 'snippet,contentDetails,statistics', id: ids.slice(0, 50).join(','), hl: 'pt_BR', maxResults: 50 });
+    const r = await this.call('videos', { part: 'snippet,contentDetails,statistics', id: ids.slice(0, 50).join(','), hl: 'pt_BR', maxResults: 50, fields: VIDEO_FIELDS });
     return r.items.map(YouTubeAPI.video);
   }
   async uploads(channelIds) {
@@ -150,7 +153,7 @@ class YouTubeAPI {
   async loadAvatars(videos) {
     const need = [...new Set(videos.map(v => v.chId))].filter(id => id && !this.avatars[id]).slice(0, 50);
     if (!need.length) return false;
-    const r = await this.call('channels', { part: 'snippet', id: need.join(','), maxResults: 50 });
+    const r = await this.call('channels', { part: 'snippet', id: need.join(','), maxResults: 50, fields: 'items(id,snippet/thumbnails/default/url)' });
     for (const c of r.items || []) this.avatars[c.id] = c.snippet.thumbnails?.default?.url;
     const keys = Object.keys(this.avatars);
     for (const k of keys.slice(0, Math.max(0, keys.length - 800))) delete this.avatars[k];
@@ -167,6 +170,20 @@ class Feed {
     this.items = c?.items || []; this.next = c?.next; this.started = !!c; this.scroll = c?.scroll || 0;
     this.visible = Math.max(page, c?.visible || 0);
     this.loading = null; this.retryAt = 0;
+    // Rankings da última visita aparecem na hora; a lista nova chega por trás e substitui.
+    const old = !c && id.startsWith('p:') && store.get(SNAP + id);
+    if (old && Date.now() - old.t < SNAP_MS) { this.items = old.items; this.visible = page; this.stale = true; }
+  }
+  /** Troca a lista guardada pela atual. Resolve com a primeira página. */
+  refresh() {
+    return this.loading ||= (async () => {
+      try {
+        const r = await this.loader(undefined);
+        this.items = r.items; this.next = r.next; this.started = true; this.stale = false; this.visible = Math.min(r.items.length, this.page);
+        this.save(); return this.shown;
+      } catch (e) { this.retryAt = Date.now() + 4000; throw e; }
+      finally { this.loading = null; }
+    })();
   }
   get done() { return this.started && !this.next && this.visible >= this.items.length; }
   get shown() { return this.items.slice(0, this.visible); }
@@ -175,6 +192,7 @@ class Feed {
   more() {
     if (this.loading) return this.loading;
     if (this.done || Date.now() < this.retryAt) return Promise.resolve([]);
+    if (this.stale) { const had = new Set(this.items.map(v => v.id)); return this.refresh().then(l => l.filter(v => !had.has(v.id))); }
     if (this.started && this.visible < this.items.length) {          // já baixado: só revela, sem gastar cota
       const from = this.visible; this.visible += this.page; this.save();
       return Promise.resolve(this.items.slice(from, this.visible));
@@ -195,6 +213,7 @@ class Feed {
     return this.loading;
   }
   save() {
+    if (this.id.startsWith('p:') && this.started && this.items.length) store.set(SNAP + this.id, { t: Date.now(), items: this.items.slice(0, this.page) });
     const data = { items: this.items, next: this.next, visible: this.visible, scroll: this.scroll, t: Date.now() };
     while (!store.set(FEED_PREFIX + this.id, data, sessionStorage)) {   // cheio: descarta a lista mais antiga
       const old = Feed.cached().filter(f => f.key !== FEED_PREFIX + this.id).sort((a, b) => a.t - b.t)[0];
@@ -272,6 +291,16 @@ class Questub {
     this.noChart = new Set(store.get('qt.noChart', [], sessionStorage));   // categorias sem ranking no Brasil
   }
   savePrefs() { store.set('qt.prefs', this.prefs); }
+  /** Adianta o trabalho enquanto o menu está na tela: lista do início (1 unidade, só se não houver uma da sessão), capas e player. */
+  async warm() {
+    loadYT().catch(() => {});
+    let list = DEMO;
+    if (this.api.key) {
+      const f = this.feed('p:'); list = f.shown;
+      if (f.stale || !f.started) list = await f.refresh().catch(() => f.shown);
+    }
+    for (const v of list.slice(0, 12)) new Image().src = `https://i.ytimg.com/vi/${v.id}/mqdefault.jpg`;
+  }
 
   open() {
     const w = this.sys.wm.get('questub');
@@ -377,7 +406,7 @@ class Questub {
     let ticking = false;
     this.scroller.addEventListener('scroll', () => {
       if (ticking) return; ticking = true;
-      requestAnimationFrame(() => { ticking = false; if (this.current && !this.video && this.scroller.clientHeight) this.current.scroll = this.scroller.scrollTop; this.#nearEnd(); });
+      requestAnimationFrame(() => { ticking = false; if (this.current && !this.video && this.scroller.clientHeight) this.current.scroll = this.scroller.scrollTop; this.#nearEnd(); this.#sharpen(); });
     }, { passive: true });
 
     this.win = sys.wm.open({
@@ -413,7 +442,17 @@ class Questub {
     const shorts = this.view === 'shorts';
     this.grid.className = 'qt-grid' + (shorts ? ' shorts' : '');
     this.grid.replaceChildren(); this.tail.replaceChildren();
-    if (feed.shown.length) {                                          // veio do cache: nenhuma unidade gasta
+    if (feed.stale) {
+      this.#append(feed.shown); this.scroller.scrollTop = 0;
+      feed.refresh().then(list => {
+        if (this.current !== feed) return;
+        // Quem já desceu na lista não perde o lugar: o que é novo entra embaixo.
+        const old = new Map([...this.grid.children].map(e => [e.dataset.id, e]));
+        if (this.scroller.scrollTop < 60) this.grid.replaceChildren(...list.map((v, i) => old.get(v.id) || this.#card(v, this.view === 'trending' ? i + 1 : 0)));
+        else this.#append(list.filter(v => !old.has(v.id)));
+        this.#sharpen(); this.#nearEnd();
+      }).catch(() => { /* fica a lista guardada; o erro aparece se a pessoa pedir mais */ });
+    } else if (feed.shown.length) {                                   // veio do cache: nenhuma unidade gasta
       this.#append(feed.shown);
       this.scroller.scrollTop = feed.scroll;
       this.#nearEnd();
@@ -422,6 +461,22 @@ class Questub {
   #append(list) {
     const base = this.grid.children.length;
     this.grid.append(...list.map((v, i) => this.#card(v, this.view === 'trending' ? base + i + 1 : 0)));
+    this.#sharpen();
+  }
+  /** Capas leves primeiro; as que estão à vista ganham a versão nítida logo depois. */
+  #sharpen() {
+    clearTimeout(this.sharpT);
+    this.sharpT = setTimeout(() => {
+      const s = this.scroller, h = s?.clientHeight; if (!h || this.video) return;
+      for (const c of this.grid.children) {
+        const img = c.querySelector('.thumb img'); if (!img) continue;
+        const y = c.offsetTop - s.scrollTop, near = y > -h * 1.2 && y < h * 1.6;
+        if (near && !img.dataset.hd) {
+          img.dataset.hd = 1; const hi = new Image(); hi.decoding = 'async';
+          hi.onload = () => { if (hi.naturalWidth > 320 && img.dataset.hd) { img.src = hi.src; } }; hi.src = `https://i.ytimg.com/vi/${c.dataset.id}/sddefault.jpg`;      // sem versão maior, o YouTube devolve um cinza de 120 px
+        } else if (!near && img.dataset.hd && Math.abs(y) > h * 5) { delete img.dataset.hd; img.src = img.dataset.low; }     // longe da vista: devolve a memória
+      }
+    }, 350);
   }
   #nearEnd() {
     const s = this.scroller;
@@ -466,20 +521,21 @@ class Questub {
 
   #avatar(v, cls = 'qt-ava') {
     const url = this.api.avatars[v.chId];
-    return url ? h('img', { class: cls, src: url, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' }) : h('i', { class: cls, text: (v.ch || '?')[0].toUpperCase(), data: { ch: v.chId || '' } });
+    return url ? h('img', { class: cls, src: url, alt: '', decoding: 'async', referrerpolicy: 'no-referrer' }) : h('i', { class: cls, text: (v.ch || '?')[0].toUpperCase(), data: { ch: v.chId || '' } });
   }
   #paintAvatars() { for (const el of this.win?.el.querySelectorAll('i.qt-ava[data-ch]') || []) if (this.api.avatars[el.dataset.ch]) el.replaceWith(this.#avatar({ chId: el.dataset.ch })); }
   #thumb(v) {
-    const img = h('img', { alt: '', loading: 'lazy', decoding: 'async' }), low = `https://i.ytimg.com/vi/${v.id}/hqdefault.jpg`;
+    // Sem carregamento preguiçoso: no espaço 3D ele depende de o navegador acertar o que está à vista.
+    const low = `https://i.ytimg.com/vi/${v.id}/mqdefault.jpg`, img = h('img', { alt: '', decoding: 'async', data: { low } });
+    img.onload = () => img.classList.add('in');
     img.onerror = () => { if (img.src === low) img.remove(); else img.src = low; };      // sem nenhuma miniatura, fica só o fundo
-    img.onload = () => { if (img.naturalWidth <= 120 && img.src !== low) img.src = low; };   // o YouTube devolve um cinza de 120 px quando falta a imagem
-    img.src = `https://i.ytimg.com/vi/${v.id}/sddefault.jpg`;
+    img.src = low;
     return h('span', { class: 'thumb' }, img, v.vr ? h('em', { class: 'vr', text: '360°' }) : null,
       v.live ? h('em', { class: 'live', text: 'AO VIVO' }) : v.sec ? h('em', { text: fmtTime(v.sec) }) : null);
   }
   #facts(v) { return [v.views != null ? `${fmtCount(v.views)} visualizações` : null, v.at ? ago(v.at) : null].filter(Boolean).join(' • '); }
   #card(v, rank) {
-    return h('button', { class: 'qt-card', 'aria-label': v.title, on: { click: () => this.play(v) } }, this.#thumb(v),
+    return h('button', { class: 'qt-card', 'aria-label': v.title, data: { id: v.id }, on: { click: () => this.play(v) } }, this.#thumb(v),
       h('span', { class: 'qt-meta' }, this.#avatar(v), h('b', { text: (rank ? `#${rank} ` : '') + v.title }), h('small', { text: [v.ch, this.#facts(v)].filter(Boolean).join(' • ') })));
   }
 
@@ -510,6 +566,7 @@ class Questub {
     this.frame = h('div', { class: 'qt-frame' }, h('div', { id: 'qt-yt' }));
     this.frame.addEventListener('handtap', () => this.toggle());
     this.soundTip = h('div', { class: 'qt-sound', text: 'Toque no vídeo com o dedo para ligar o som', hidden: true });
+    this.poster = h('div', { class: 'qt-poster' }, h('i', { class: 'spinner' })); this.frame.append(this.poster);
     this.screen = h('div', { class: 'qt-screen' }, this.frame, this.soundTip);
     this.title = h('b'); this.sub = h('small');
     this.follow = h('button', { class: 'pill', text: 'Seguir', on: { click: () => this.#toggleSub() } });
@@ -545,6 +602,7 @@ class Questub {
     this.frame.querySelector('.qt-err')?.remove(); this.#pop(null);
     this.spherical = false; this.started = this.needStart = this.asked = this.needTap = false; this.soundTip.hidden = true; this.seekTo = null; this.seekHold = 0;
     this.history = [v, ...this.history.filter(x => x.id !== v.id)].slice(0, 100); store.set('qt.history', this.history);
+    this.poster.style.backgroundImage = `url(https://i.ytimg.com/vi/${v.id}/mqdefault.jpg)`; this.poster.classList.remove('off');      // a capa cobre a espera
     this.win.el.style.setProperty('--ambient', 'rgba(70, 120, 255, .22)');
     this.rightMode = 'rel'; this.rightTab.setValue('rel'); this.#fillRight();
     requestAnimationFrame(() => this.#fit());
@@ -575,6 +633,7 @@ class Questub {
     this.playing = s === PLAYING || s === BUFFERING;
     this.playBtn.innerHTML = icon(this.playing ? 'pause' : 'play');
     if (s === PLAYING) {
+      this.poster.classList.add('off');
       if (this.needStart) { this.needStart = false; this.soundTip.hidden = true; }
       if (!this.started) { this.started = true; this.frame.querySelector('.qt-err')?.remove(); this.yt.setPlaybackRate(this.prefs.rate); this.#trySound(); this.#paintQuality(); }
       const sp = this.yt.getSphericalProperties?.(); this.spherical = !!(sp && Object.keys(sp).length);
@@ -602,7 +661,7 @@ class Questub {
     }, 650);
   }
   #askSound() { this.needTap = true; this.soundTip.textContent = 'Toque no vídeo com o dedo para ligar o som'; this.soundTip.hidden = false; }
-  #needStart() { if (!this.video || this.started) return; this.needStart = true; this.soundTip.textContent = 'Toque no vídeo com o dedo para começar'; this.soundTip.hidden = false; }
+  #needStart() { if (!this.video || this.started) return; this.needStart = true; this.poster.classList.add('off'); this.soundTip.textContent = 'Toque no vídeo com o dedo para começar'; this.soundTip.hidden = false; }
   /** Se o vídeo não começar em alguns segundos, tenta de novo uma vez e depois explica o que fazer. */
   #watch(v) {
     clearTimeout(this.watchT); let tries = 0;
@@ -669,7 +728,7 @@ class Questub {
       } else {
         if (!this.api.key || this.demo) { this.list.replaceChildren(h('div', { class: 'empty' }, h('b', { text: 'Comentários precisam da chave' }), 'Adicione sua chave da API na engrenagem do Questub.')); return; }
         const c = this.comments ??= (this.commentCache ??= new Map()).get(v.id) || { items: [], next: undefined };
-        const draw = items => this.list.append(...items.map(i => h('div', { class: 'qt-com' }, h('img', { class: 'qt-ava', src: i.img, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' }), h('b', { text: `${i.who} • ${ago(i.at)}` }), h('span', { text: i.text }), h('small', { text: i.likes ? `${fmtCount(i.likes)} curtidas` : '' }))));
+        const draw = items => this.list.append(...items.map(i => h('div', { class: 'qt-com' }, h('img', { class: 'qt-ava', src: i.img, alt: '', decoding: 'async', referrerpolicy: 'no-referrer' }), h('b', { text: `${i.who} • ${ago(i.at)}` }), h('span', { text: i.text }), h('small', { text: i.likes ? `${fmtCount(i.likes)} curtidas` : '' }))));
         if (!this.list.children.length && c.items.length) { draw(c.items); return; }
         if (c.next === null) return;
         this.list.append(spin);

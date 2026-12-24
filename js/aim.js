@@ -82,11 +82,11 @@ function probe(sys, panel, x, y, reach, stick, keep) {
   const gapOf = i => Math.hypot(Math.max(i.x0 - i.pl.u, 0, i.pl.u - i.x1), Math.max(i.y0 - i.pl.v, 0, i.pl.v - i.y1)) / i.pl.k;
   const live = map.items.filter(i => i.pl.t > 0);
   const cover = live.find(i => i.isCover && gapOf(i) === 0)?.el || null;
-  let best = null, score = Infinity, area = null, areaS = Infinity, solid = false, depth = Infinity;
+  let best = null, score = Infinity, area = null, areaS = Infinity, solid = false;
   for (const i of live) {
     if (cover && i.cover !== cover) continue;
     const g = gapOf(i), size = Math.sqrt((i.x1 - i.x0) * (i.y1 - i.y0));
-    if (!g) { depth = Math.min(depth, i.pl.t); if (i.solid) solid = true; if (!i.tap && size < areaS) { areaS = size; area = i; } }
+    if (!g) { if (i.solid) solid = true; if (!i.tap && size < areaS) { areaS = size; area = i; } }
     if (!i.tap) continue;
     // Dentro de vários, vale o menor; fora de todos, o mais próximo. O já destacado resiste a tremores.
     const kept = i.el === keep && g > 0 && g <= stick, lim = i.drag ? Math.min(reach, 14) : reach; if (g > lim && !kept) continue;
@@ -94,7 +94,7 @@ function probe(sys, panel, x, y, reach, stick, keep) {
     if (s < score) { score = s; best = { item: i, gap: g }; }
   }
   if (area?.item?.frame || area?.frame) { if (best?.gap) best = null; }
-  return { panel, map, best, area: area?.el || null, solid: solid || !!cover, depth: Number.isFinite(depth) ? depth : best ? best.item.pl.t : Infinity };
+  return { panel, map, best, area: area?.el || null, solid: solid || !!cover };
 }
 
 /** Ponto da tela mais próximo da mira que já fica dentro do botão, para a mira encostar nele. */
@@ -133,7 +133,7 @@ export function pickAt(sys, x, y, { reach = 0, stick = 0, keep = null, touch = f
     if (!p.shown || !p.object.visible) continue;
     const r = probe(sys, p, x, y, reach, stick, keep); if (r && (r.best || r.area || r.solid)) found.push(r);
   }
-  found.sort((a, b) => a.depth - b.depth);
+  found.sort((a, b) => b.panel.object.rank - a.panel.object.rank);
   const ok = r => ({ el: r.best.item.el, tap: r.best.item.el, snap: anchorOf(sys, r) });
   for (const r of found) {
     if (r.best && (!r.best.gap || r.best.item.el === keep || r.solid)) return ok(r);

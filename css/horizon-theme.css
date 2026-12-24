@@ -361,9 +361,10 @@ body.theater #home-btn { opacity: .35; }
 .qt-cats { display: flex; gap: 9px; padding: 4px 18px 12px; flex: none; }
 .qt-feed { flex: 1; min-height: 0; padding: 4px 18px 24px; }
 .qt-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 22px 16px; }
-.qt-card { display: block; text-align: left; border-radius: 22px; transition: transform .2s var(--ease), background .2s; content-visibility: auto; contain-intrinsic-size: 270px 260px; touch-action: pan-y; }
+.qt-card { display: block; text-align: left; border-radius: 22px; transition: transform .2s var(--ease), background .2s; touch-action: pan-y; }
 .qt-card.hover { background: var(--well); box-shadow: 0 0 0 9px var(--well); transform: scale(1.02); }
 .thumb { position: relative; display: block; aspect-ratio: 16 / 9; border-radius: 18px; overflow: hidden; background: #1a2130; }
+.thumb img { opacity: 0; transition: opacity .25s; } .thumb img.in { opacity: 1; }
 .thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
 .thumb em { position: absolute; right: 8px; bottom: 8px; padding: 3px 9px; border-radius: 9px; font: 620 15px var(--font); font-variant-numeric: tabular-nums; background: rgba(0, 0, 0, .8); }
 .thumb em.live { background: #e3162f; }
@@ -392,6 +393,9 @@ html:not(.portrait) .playing .qt-side { display: none; }        /* assistindo, o
 .qt-frame { position: relative; overflow: hidden; background: #000; }
 .qt-frame > div, .qt-frame iframe { position: absolute; left: 0; top: 0; border: 0; transform-origin: 0 0; }
 .qt-frame::after { content: ""; position: absolute; inset: 0; pointer-events: none; opacity: calc(var(--curve) * .55); background: linear-gradient(90deg, rgba(0, 0, 0, .55), transparent 16% 84%, rgba(0, 0, 0, .55)); }
+.qt-poster { position: absolute; inset: 0; z-index: 2; display: grid; place-items: center; pointer-events: none; background: #05070c center / cover no-repeat; transition: opacity .35s; }
+.qt-poster::before { content: ""; position: absolute; inset: 0; background: rgba(0, 0, 0, .35); } .qt-poster .spinner { position: relative; }
+.qt-poster.off { opacity: 0; }
 .qt-sound { position: absolute; left: 50%; top: 18px; transform: translateX(-50%); z-index: 3; padding: 12px 22px; border-radius: 999px; font-size: 18px; font-weight: 620; white-space: nowrap; pointer-events: none; background: rgba(0, 0, 0, .8); border: 1px solid var(--stroke); }
 .qt-err { position: absolute; inset: 0; z-index: 4; display: grid; place-content: center; padding: 30px; text-align: center; font-size: 19px; line-height: 1.4; background: rgba(8, 10, 16, .95); }
 .qt-err .btn { margin: 16px auto 0; }
