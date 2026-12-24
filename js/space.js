@@ -78,7 +78,8 @@ export class RoomSpace {
   }
   /** Resolve quando a posição estiver valendo (ou quando desistir de reconhecer a sala). */
   settled() { return !this.on || this.state === 'ok' ? Promise.resolve(this.on) : Promise.race([new Promise(r => this.wait.push(r)), new Promise(r => setTimeout(r, this.recall ? 17000 : 2500, false))]); }
-  #settle(ok) { for (const r of this.wait.splice(0)) r(ok); }
+  /** Avisa dois quadros depois: só então a direção nova do mundo já chegou à câmera. */
+  #settle(ok) { const list = this.wait.splice(0); if (list.length) requestAnimationFrame(() => requestAnimationFrame(() => list.forEach(r => r(ok)))); }
 
   /* ---- quadros da câmera ---- */
   #dims() {

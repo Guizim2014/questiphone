@@ -99,7 +99,8 @@ class YouTubeAPI {
       const url = new URL('https://www.googleapis.com/youtube/v3/' + endpoint);
       for (const [k, v] of Object.entries({ ...params, key: this.key })) if (v != null && v !== '') url.searchParams.set(k, v);
       let res;
-      try { res = await fetch(url); } catch { throw new ApiError('network'); }
+      const stop = new AbortController(), timer = setTimeout(() => stop.abort(), 15000);
+      try { res = await fetch(url, { signal: stop.signal }); } catch { throw new ApiError('network'); } finally { clearTimeout(timer); }
       this.#spend(COST[endpoint]);
       if (!res.ok) throw await ApiError.from(res);
       return res.json();
@@ -513,7 +514,7 @@ class Questub {
     this.title = h('b'); this.sub = h('small');
     this.follow = h('button', { class: 'pill', text: 'Seguir', on: { click: () => this.#toggleSub() } });
     this.tNow = h('span', { text: '0:00' }); this.tEnd = h('span', { text: '0:00' });
-    this.seek = slider({ label: 'Progresso', max: 1, onInput: v => { this.tNow.textContent = fmtTime(v); }, onChange: v => { this.yt?.seekTo?.(v, true); this.seekHold = performance.now() + 900; } });
+    this.seek = slider({ label: 'Progresso', max: 1, onInput: v => { this.tNow.textContent = fmtTime(v); }, onChange: v => { this.yt?.seekTo?.(v, true); this.seekTo = v; this.seekHold = performance.now() + 1100; } });
     this.playBtn = iconButton('play', 'Reproduzir ou pausar', () => this.toggle(), 'icon-btn play');
     this.likeBtn = iconButton('heart', 'Salvar nos favoritos', () => this.#like());
     this.volBtn = iconButton('audio', 'Volume', () => this.#pop('vol'));
@@ -542,7 +543,7 @@ class Questub {
     this.follow.hidden = !v.chId; this.#paintSub(); this.#paintLike();
     this.seek.setMax(v.sec || 1); this.seek.set(0); this.seek.setBuffer(0); this.tNow.textContent = '0:00'; this.tEnd.textContent = v.live ? 'AO VIVO' : fmtTime(v.sec);
     this.frame.querySelector('.qt-err')?.remove(); this.#pop(null);
-    this.spherical = false; this.started = false;
+    this.spherical = false; this.started = this.needStart = this.asked = this.needTap = false; this.soundTip.hidden = true; this.seekTo = null; this.seekHold = 0;
     this.history = [v, ...this.history.filter(x => x.id !== v.id)].slice(0, 100); store.set('qt.history', this.history);
     this.win.el.style.setProperty('--ambient', 'rgba(70, 120, 255, .22)');
     this.rightMode = 'rel'; this.rightTab.setValue('rel'); this.#fillRight();
@@ -550,14 +551,16 @@ class Questub {
     try {
       const YT = await loadYT();
       if (this.video !== v) return;
-      if (this.yt?.loadVideoById) { this.yt.mute(); this.yt.loadVideoById(v.id); return; }
+      // Som já liberado neste player continua liberado: não silencia de novo a cada vídeo.
+      if (this.yt?.loadVideoById) { if (!this.soundOk) this.yt.mute(); this.yt.loadVideoById(v.id); this.#watch(v); return; }
       if (this.yt) return;
       // Começa mudo: é a única forma de o iOS iniciar sem um toque dentro do player.
       this.yt = new YT.Player('qt-yt', {
         width: 1280, height: 720, videoId: v.id,
         playerVars: { autoplay: 1, mute: 1, controls: 0, playsinline: 1, rel: 0, fs: 0, iv_load_policy: 3, disablekb: 1, hl: 'pt-BR', origin: location.origin },
         events: {
-          onReady: () => { this.#fit(); if (this.video && this.video.id !== v.id) this.yt.loadVideoById(this.video.id); else this.yt.playVideo(); },
+          onReady: () => { this.#fit(); if (!this.video) return; if (this.video.id !== v.id) this.yt.loadVideoById(this.video.id); else this.yt.playVideo(); this.#watch(this.video); },
+          onAutoplayBlocked: () => this.#needStart(),
           onStateChange: e => this.#state(e.data),
           onError: e => this.#error(e.data),
           onPlaybackQualityChange: () => this.#paintQuality(),
@@ -572,27 +575,42 @@ class Questub {
     this.playing = s === PLAYING || s === BUFFERING;
     this.playBtn.innerHTML = icon(this.playing ? 'pause' : 'play');
     if (s === PLAYING) {
-      if (!this.started) { this.started = true; this.yt.setPlaybackRate(this.prefs.rate); this.#trySound(); this.#paintQuality(); }
+      if (this.needStart) { this.needStart = false; this.soundTip.hidden = true; }
+      if (!this.started) { this.started = true; this.frame.querySelector('.qt-err')?.remove(); this.yt.setPlaybackRate(this.prefs.rate); this.#trySound(); this.#paintQuality(); }
       const sp = this.yt.getSphericalProperties?.(); this.spherical = !!(sp && Object.keys(sp).length);
     }
-    if (s === PAUSED && this.needTap) {          // o toque do dedo dentro do player destrava o som
-      this.needTap = false; this.soundTip.hidden = true;
-      this.yt.unMute(); this.yt.playVideo();
+    if (s === PAUSED && this.needTap && !this.asked) {          // o toque do dedo dentro do player destrava o som
+      this.needTap = false; this.soundTip.hidden = true; this.soundOk = true;
+      this.yt.unMute(); this.yt.setVolume(this.prefs.volume * 100); this.yt.playVideo();
     }
+    if (s === PAUSED || s === PLAYING) this.asked = false;
     if (s === ENDED) { const next = this.list.querySelector('.qt-row'); if (next && this.rightMode === 'rel') this.sys.hint('Fim do vídeo. Escolha o próximo ao lado.'); }
   }
   /** O iOS pausa vídeos que ganham som sem toque. Se acontecer, volta a tocar mudo e pede o toque. */
   #trySound() {
     if (this.prefs.volume <= 0) return;
+    if (this.soundOk === false) { this.#askSound(); return; }              // já se sabe que este iPhone pede o toque: não interrompe o vídeo de novo
     this.yt.unMute(); this.yt.setVolume(this.prefs.volume * 100);
     const v = this.video;
     setTimeout(() => {
       if (this.video !== v || !this.yt?.getPlayerState) return;
       if (this.yt.getPlayerState() === window.YT.PlayerState.PAUSED || this.yt.isMuted()) {
-        this.yt.mute(); this.yt.playVideo();
-        setTimeout(() => { if (this.video) { this.needTap = true; this.soundTip.hidden = false; } }, 350);
-      }
+        if (this.asked) return;                                            // foi a pessoa que pausou
+        this.soundOk = false; this.yt.mute(); this.yt.playVideo();
+        setTimeout(() => this.video === v && this.#askSound(), 350);
+      } else this.soundOk = true;
     }, 650);
+  }
+  #askSound() { this.needTap = true; this.soundTip.textContent = 'Toque no vídeo com o dedo para ligar o som'; this.soundTip.hidden = false; }
+  #needStart() { if (!this.video || this.started) return; this.needStart = true; this.soundTip.textContent = 'Toque no vídeo com o dedo para começar'; this.soundTip.hidden = false; }
+  /** Se o vídeo não começar em alguns segundos, tenta de novo uma vez e depois explica o que fazer. */
+  #watch(v) {
+    clearTimeout(this.watchT); let tries = 0;
+    const look = () => {
+      if (this.video !== v || this.started || this.frame.querySelector('.qt-err')) return;
+      if (tries++ < 1) { this.yt?.playVideo?.(); this.watchT = setTimeout(look, 3500); } else this.#needStart();
+    };
+    this.watchT = setTimeout(look, 4500);
   }
   #error(code) {
     const text = { 100: 'Este vídeo foi removido ou é privado.', 101: 'O dono deste vídeo não permite assistir fora do YouTube.', 150: 'O dono deste vídeo não permite assistir fora do YouTube.', 153: 'O YouTube não recebeu o endereço desta página. Abra o site por https://.' }[code] || (typeof code === 'string' ? code : 'O player do YouTube não conseguiu abrir este vídeo.');
@@ -600,8 +618,21 @@ class Questub {
     this.frame.append(h('div', { class: 'qt-err' }, text, h('a', { class: 'btn', href: `https://www.youtube.com/watch?v=${this.video?.id}`, target: '_blank', rel: 'noopener', text: 'Abrir no YouTube' })));
   }
 
-  toggle() { this.playing ? this.yt?.pauseVideo?.() : this.yt?.playVideo?.(); }
-  #skip(s) { const t = this.yt?.getCurrentTime?.(); if (t != null) { this.yt.seekTo(Math.max(0, t + s), true); this.seek.set(t + s); this.seekHold = performance.now() + 700; } }
+  toggle() {
+    if (!this.yt?.playVideo || !this.video) return;
+    this.asked = true;                             // diferencia esta pausa do toque que destrava o som
+    // O botão responde na hora; o estado real chega do YouTube logo depois.
+    const on = !this.playing; this.playing = on; this.playBtn.innerHTML = icon(on ? 'pause' : 'play');
+    on ? this.yt.playVideo() : this.yt.pauseVideo();
+  }
+  /** Enquanto o trecho novo carrega, o YouTube ainda informa o tempo antigo: vale o destino. */
+  #seeking(now) { const hold = this.seekHold || 0; return this.seekTo != null && (now < hold || (now < hold + 9000 && this.yt?.getPlayerState?.() === 3 /* carregando */)); }
+  #skip(s) {
+    if (!this.yt?.getCurrentTime || !this.video) return;
+    // Toques seguidos somam: parte do destino anterior, não do tempo que o player ainda mostra.
+    const now = performance.now(), from = this.#seeking(now) ? this.seekTo : this.yt.getCurrentTime(), end = this.yt.getDuration?.() || Infinity;
+    this.seekTo = clamp(from + s, 0, Math.max(0, end - 1)); this.yt.seekTo(this.seekTo, true); this.seek.set(this.seekTo); this.tNow.textContent = fmtTime(this.seekTo); this.seekHold = now + 1100;
+  }
   #like() {
     const v = this.video, on = this.favs.some(f => f.id === v.id);
     this.favs = on ? this.favs.filter(f => f.id !== v.id) : [v, ...this.favs]; store.set('qt.favs', this.favs); this.#paintLike();
@@ -721,7 +752,7 @@ class Questub {
     this.pollT = now;
     const t = this.yt.getCurrentTime() || 0, d = this.yt.getDuration() || 0;
     if (d && !this.video.live) { if (this.seek.max !== d) { this.seek.setMax(d); this.tEnd.textContent = fmtTime(d); } this.seek.setBuffer(this.yt.getVideoLoadedFraction?.() || 0); }
-    if (!this.seek.dragging && now > (this.seekHold || 0)) { this.seek.set(this.video.live ? this.seek.max : t); this.tNow.textContent = fmtTime(t); }
+    if (!this.seek.dragging && !this.#seeking(now)) { this.seek.set(this.video.live ? this.seek.max : t); this.tNow.textContent = fmtTime(t); }
   }
 
   back() {
@@ -734,11 +765,12 @@ class Questub {
   #stop() {
     if (this.win.theater) this.sys.setTheater(null);
     this.#pop(null);
-    this.yt?.stopVideo?.(); this.video = null; this.needTap = false; this.soundTip.hidden = true; this.playing = false;
+    clearTimeout(this.watchT);
+    this.yt?.stopVideo?.(); this.video = null; this.needTap = this.needStart = this.asked = false; this.soundTip.hidden = true; this.playing = false;
     this.win.el.classList.remove('playing');
   }
   #dispose() {
-    this.sys.updaters.delete(this.tick);
+    this.sys.updaters.delete(this.tick); clearTimeout(this.watchT); this.soundOk = undefined;
     try { this.yt?.destroy?.(); } catch { /* player já removido */ }
     this.yt = null; this.video = null; this.win = null; this.current?.save(); this.current = null; this.popEl = null; this.popKind = null;
   }
@@ -835,8 +867,11 @@ const THINGS = {
   ball: { label: 'Bola', icon: 'recenter', mass: .43, grip: .8, bounce: .82, r: .11 },
   can: { label: 'Lata', icon: 'battery', mass: .36, grip: .6, bounce: .3, r: .033, h: .122 },
   chair: { label: 'Cadeira', icon: 'chair', mass: 4.5, grip: .8, bounce: .15 },
+  table: { label: 'Mesa', icon: 'chair', mass: 26, grip: .85, bounce: .1 },
 };
 const CHAIR = [[.44, .035, .42, 0, .45, 0], [.44, .38, .03, 0, .72, .195], ...[[-1, -1], [1, -1], [-1, 1], [1, 1]].map(([x, z]) => [.036, .44, .036, x * .198, .22, z * .188])];   // largura, altura, fundo e centro
+const TABLE = [[1.5, .045, .72, 0, .7175, 0], ...[[-1, -1], [1, -1], [-1, 1], [1, 1]].map(([x, z]) => [.06, .695, .06, x * .69, .3475, z * .3])];
+const FURNITURE = { chair: [CHAIR, .42], table: [TABLE, .5] };
 
 class Sandbox {
   constructor(sys) { this.sys = sys; }
@@ -851,7 +886,7 @@ class Sandbox {
     this.world.allowSleep = true; this.world.solver.iterations = 14; this.world.defaultContactMaterial.friction = .5;
     this.items = []; this.held = new Map(); this.fixed = []; this.mats = {};
     space.acquire('sandbox'); space.castShadows(true); this.#ground();
-    const add = name => h('button', { class: 'btn', html: icon(THINGS[name].icon), on: { click: () => this.spawn(name) } }, THINGS[name].label);
+    const add = name => h('button', { class: 'btn', html: icon(THINGS[name].icon), on: { click: () => { this.spawn(name); this.#whereabouts(this.items.at(-1)); } } }, THINGS[name].label);
     sys.wm.open({
       id: 'sandbox', title: 'Sandbox 3D', anchor: 'top', resizable: false, size: p => (p ? { w: 580, h: 296 } : { w: 980, h: 158 }),
       content: h('div', { class: 'panel grow' }, h('div', { class: 'win-head' }, h('h2', { text: 'Sandbox 3D' }), h('span', { class: 'tool-row', text: 'Gravidade' }), toggle(true, 'Gravidade', on => { this.world.gravity.y = on ? -9.81 : 0; for (const i of this.items) i.body.wakeUp(); })),
@@ -865,6 +900,14 @@ class Sandbox {
     await space.settled(); if (!this.world || this.items.length) return;
     this.tower(); this.spawn('ball');
     sys.hint(!space.on ? 'Pince um objeto para pegar. Solte em movimento para arremessar.' : space.room ? 'Tamanho real: apoie nos móveis e ande em volta. Pince para pegar.' : 'Tamanho real: ande em volta. Escaneie a sala para os objetos usarem seus móveis.', 6500);
+  }
+  /** O que cai no chão sai da tela estreita do iPhone: diz para onde olhar. */
+  #whereabouts(item) {
+    clearTimeout(this.lookT);
+    this.lookT = setTimeout(() => {
+      if (!this.items?.includes(item)) return; const { view } = this.sys, s = this.sys.project(item.mesh.position);
+      if (s.front && s.y > view.H * .97) this.sys.hint(`${THINGS[item.kind].label} no chão: incline o iPhone para baixo.`, 3200);
+    }, 1100);
   }
   /** Chão infinito e, se a sala foi escaneada, móveis e paredes. */
   #ground() {
@@ -890,6 +933,7 @@ class Sandbox {
       ball: () => new THREE.MeshStandardMaterial({ roughness: .42, map: canvasTexture((g, s) => { g.fillStyle = '#f4f6fa'; g.fillRect(0, 0, s, s); g.fillStyle = '#171b24'; for (let y = 0; y < 5; y++) for (let x = 0; x < 6; x++) { const cx = (x + (y % 2) * .5 + .25) * s / 6, cy = (y + .5) * s / 5, r = s * .052; for (const o of [0, s, -s]) { g.beginPath(); for (let k = 0; k < 5; k++) g.lineTo(cx + o + Math.sin(k * 1.2566) * r, cy - Math.cos(k * 1.2566) * r * 1.35); g.fill(); } } }, 256) }),
       can: () => new THREE.MeshStandardMaterial({ roughness: .28, metalness: .65, map: canvasTexture((g, s) => { g.fillStyle = '#d3172d'; g.fillRect(0, 0, s, s); g.fillStyle = '#f3f5f8'; g.beginPath(); g.moveTo(0, s * .62); g.bezierCurveTo(s * .3, s * .3, s * .6, s * .9, s, s * .5); g.lineTo(s, s * .66); g.bezierCurveTo(s * .6, s * 1.02, s * .3, s * .46, 0, s * .76); g.fill(); g.fillStyle = '#c9ced8'; g.fillRect(0, 0, s, s * .05); g.fillRect(0, s * .95, s, s * .05); }, 256) }),
       chair: () => new THREE.MeshStandardMaterial({ color: 0xb07a48, roughness: .55 }),
+      table: () => new THREE.MeshStandardMaterial({ color: 0x8a5a36, roughness: .5 }),
     }[kind]();
   }
   spawn(kind, pos, yaw = this.sys.gyro.yaw + (Math.random() - .5) * .5) {
@@ -899,7 +943,7 @@ class Sandbox {
     if (kind === 'box') { geo = new THREE.BoxGeometry(S.x, S.y, S.z); body.addShape(new C.Box(new C.Vec3(S.x / 2, S.y / 2, S.z / 2))); low = S.y / 2; }
     else if (kind === 'ball') { geo = new THREE.SphereGeometry(T.r, 32, 20); body.addShape(new C.Sphere(T.r)); low = T.r; }
     else if (kind === 'can') { geo = new THREE.CylinderGeometry(T.r, T.r, T.h, 28); body.addShape(new C.Cylinder(T.r, T.r, T.h, 14)); low = T.h / 2; }
-    else { geo = merge(CHAIR.map(([w, hh, d, x, y, z]) => new THREE.BoxGeometry(w, hh, d).translate(x, y - .42, z))); for (const [w, hh, d, x, y, z] of CHAIR) body.addShape(new C.Box(new C.Vec3(w / 2, hh / 2, d / 2)), new C.Vec3(x, y - .42, z)); low = .42; }
+    else { const [parts, c] = FURNITURE[kind]; low = c; geo = merge(parts.map(([w, hh, d, x, y, z]) => new THREE.BoxGeometry(w, hh, d).translate(x, y - c, z))); for (const [w, hh, d, x, y, z] of parts) body.addShape(new C.Box(new C.Vec3(w / 2, hh / 2, d / 2)), new C.Vec3(x, y - c, z)); }
     const mesh = new THREE.Mesh(geo, mat); mesh.castShadow = mesh.receiveShadow = true;
     if (!pos) { pos = this.#ahead(kind === 'chair' ? 1.7 : 1.25, (Math.random() - .5) * .36); pos.y = Math.max(this.#top(pos.x, pos.z) + low + .12, kind === 'chair' ? .5 : 1.15); }
     else pos = pos.clone().setY(pos.y + low);
@@ -910,9 +954,10 @@ class Sandbox {
     if (this.items.length > 40) this.#remove(this.items[0]);
     this.sys.sound.play('pop');
   }
-  /** Pirâmide de caixas no chão (ou no móvel) à frente. */
+  /** Pirâmide de caixas à frente, na altura dos olhos: sobre o móvel que houver ali ou sobre uma mesa. */
   tower() {
-    const yaw = this.sys.gyro.yaw, at = this.#ahead(2.2), side = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw)), y0 = this.#top(at.x, at.z), [w, hh] = THINGS.box.size;
+    const yaw = this.sys.gyro.yaw, at = this.#ahead(2.2), side = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw)), floor = this.#top(at.x, at.z), [w, hh] = THINGS.box.size; let y0 = floor;
+    if (floor < .4) { if (!this.items.some(i => i.kind === 'table' && Math.hypot(i.body.position.x - at.x, i.body.position.z - at.z) < .5)) this.spawn('table', at.clone().setY(floor), yaw); y0 = floor + .745; }
     for (let y = 0; y < 3; y++) for (let x = 0; x < 3 - y; x++) this.spawn('box', at.clone().addScaledVector(side, (x - (2 - y) / 2) * (w + .02)).setY(y0 + .004 + y * (hh + .003)), yaw);
   }
   /** Os objetos ficam onde foram deixados; este botão traz todos para perto. */
@@ -1108,6 +1153,8 @@ class Settings {
           row('Céu da sala virtual', null, segmented([['sunset', 'Pôr do sol'], ['night', 'Noite']], s.theme, v => sys.set('theme', v))),
           row('Volume do sistema', null, sl('volume', 'Volume do sistema', 0, 1)),
           row('Brilho do passthrough', null, sl('ptBright', 'Brilho do passthrough', .3, 1.5)),
+          row('Tutorial de gestos', 'Mostra os movimentos e ajusta a pinça à sua mão.', h('button', { class: 'pill', text: 'Abrir', on: { click: () => { sys.dock.hide(); sys.tour.run(); } } })),
+          row('Clique por espera', 'Parar a mira num botão por um segundo também clica.', toggle(s.dwell, 'Clique por espera', v => sys.set('dwell', v))),
           row('Rastreamento de mãos', 'Desligue para economizar bateria.', toggle(s.hands, 'Rastreamento de mãos', v => sys.set('hands', v))),
           row('Alcance das mãos', 'Longe usa uma imagem maior e exige mais do iPhone.', segmented([['640', 'Normal'], ['960', 'Longe']], String(s.detail), v => sys.set('detail', +v))),
           row('Detector', 'Se as mãos falharem, experimente Compatível.', segmented([['auto', 'Auto'], ['main', 'GPU'], ['cpu', 'Compatível']], s.engine, v => sys.set('engine', v))),

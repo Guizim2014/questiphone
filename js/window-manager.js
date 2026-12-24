@@ -9,6 +9,7 @@ import * as THREE from 'three';
 import { CSS3DObject } from 'three/addons/renderers/CSS3DRenderer.js';
 import { HOLD_MENU_S } from './hand-tracking.js';
 import { wrapPi } from './gyroscope.js';
+import { TAPPABLE, pickAt } from './aim.js';
 
 /** Metros por pixel CSS dentro do espaço 3D. */
 export const PX = .0016;
@@ -423,35 +424,8 @@ export class WindowManager {
 
 /* ------------------------------------------------------------------ interação */
 
-const TAPPABLE = 'button, a[href], a[data-tap], [data-tap], input, label, [data-drag]';
-
-const HAND_REACH = 26, FINGER_REACH = 10;       // pixels de tolerância em volta de cada botão
-
-/**
- * Elemento tocável num ponto. Em painéis 3D o navegador às vezes acerta o fundo em vez do botão;
- * nesse caso vale o botão do painel que contém o ponto ou, dentro da tolerância, o mais próximo dele.
- * keep: botão já destacado, que só perde a vez quando outro está claramente mais perto.
- */
-function pickAt(x, y, { el = document.elementFromPoint(x, y), reach = 0, keep = null } = {}) {
-  const direct = el?.closest?.(TAPPABLE);
-  if (direct || el?.tagName === 'IFRAME' || el?.closest?.('#sheets, #toasts, #native-sheet')) return { el, tap: direct || null };
-  let roots = el?.closest?.('#spatial') ? [el.closest('.dock, .win, .vk') || el] : [];
-  if (!roots.length && reach) roots = [...document.querySelectorAll('#spatial .dock, #spatial .win, #spatial .vk')].filter(r => {
-    if (r.classList.contains('fading') || r.style.display === 'none') return false;
-    const b = r.getBoundingClientRect(); return x > b.left - reach && x < b.right + reach && y > b.top - reach && y < b.bottom + reach;
-  });
-  let tap = null, best = Infinity;
-  for (const root of roots) for (const b of root.querySelectorAll(TAPPABLE)) {
-    const r = b.getBoundingClientRect(); if (!r.width || !r.height) continue;
-    const gap = Math.hypot(Math.max(r.left - x, 0, x - r.right), Math.max(r.top - y, 0, y - r.bottom));
-    if (gap > reach) continue;
-    if (b.closest('[aria-hidden=true], [inert]') || (gap && b.matches('[data-drag]'))) continue;
-    // Dentro de vários, vale o menor; fora de todos, o mais próximo.
-    const score = gap ? gap * 1e4 - (b === keep ? 8e4 : 0) : Math.sqrt(r.width * r.height) - 1e6;
-    if (score < best) { best = score; tap = b; }
-  }
-  return { el: tap || el, tap };
-}
+const HAND_REACH = 34, HAND_STICK = 11, FINGER_REACH = 14;       // tolerância em volta de cada botão, em pixels da tela
+const DWELL_S = 1.1;
 
 export class InteractionManager {
   constructor(sys) {
@@ -470,9 +444,10 @@ export class InteractionManager {
       const p = this.ptr[hand.side];
       p.hand = hand; p.x = hand.cursor.x; p.y = hand.cursor.y;
       const events = hand.events.splice(0);
+      for (let i = events.length - 1; i >= 0; i--) if (this.sys.tour?.handEvent(events[i], hand)) events.splice(i, 1);
       if (state.gameCapture) { this.#release(p, true); this.#setHover(p, null); hand.hold = 0; hand.pointing = false; this.sys.arena?.handEvents(hand, events); continue; }
       hand.pointing = true;
-      if (hand.visible) this.#hover(p, hand);
+      if (hand.visible) this.#hover(p, hand, dt);
       for (const ev of events) {
         if (ev === 'appear') this.sys.sound.play('handOn');
         else if (ev === 'vanish') { this.#setHover(p, null); this.sys.sound.play('handOff'); }
@@ -484,49 +459,64 @@ export class InteractionManager {
       if (p.down) this.#move(p, dt);
     }
     for (const ev of hands.pairEvents.splice(0)) {
+      if (this.sys.tour?.handEvent(ev)) continue;
       if (state.gameCapture) { if (ev === 'join') this.sys.arena?.reload(); }
       else if (ev === 'doubletap') this.sys.toggleMode();
     }
     this.#inertia(dt);
   }
 
-  #hover(p, hand) {
+  #hover(p, hand, dt) {
     if (p.down) return;
-    if ((this.tick + (hand.side === 'left' ? 1 : 0)) % 2) return;     // um teste a cada dois quadros por mão
-    const { el, tap } = pickAt(p.x, p.y, { reach: HAND_REACH, keep: p.hover });
-    this.#setHover(p, tap);
-    const panel = el?.closest?.('#spatial');
-    hand.hitDist = panel ? this.sys.wm.R * .97 : 2;
-    if (!panel) { this.sys.rayFrom(p.x, p.y, p.ray); const d = this.sys.worldApp?.hover?.(p); if (d) hand.hitDist = d; }
+    if ((this.tick + (hand.side === 'left' ? 1 : 0)) % 2 === 0) {       // um teste a cada dois quadros por mão
+      const { el, tap, snap } = pickAt(this.sys, p.x, p.y, { reach: HAND_REACH, stick: HAND_STICK, keep: p.hover });
+      this.#setHover(p, tap);
+      const panel = el?.closest?.('#spatial');
+      hand.snap = tap && !tap.matches('[data-drag]') ? snap : null;
+      hand.hitDist = panel ? this.sys.wm.R * .97 : 2;
+      if (!el) { this.sys.rayFrom(p.x, p.y, p.ray); const d = this.sys.worldApp?.hover?.(p); if (d) hand.hitDist = d; }
+    }
+    this.#dwell(p, hand, dt);
+  }
+  /** Opcional: manter a mira parada num botão clica sozinho, sem pinça. */
+  #dwell(p, hand, dt) {
+    if (!this.sys.settings.dwell || !p.hover || p.hover.matches('[data-drag]')) { p.dwell = 0; hand.hold = 0; return; }
+    if (p.dwell < 0) return;
+    p.dwell = (p.dwell || 0) + dt; hand.hold = clamp((p.dwell - .25) / (DWELL_S - .25), 0, 1);
+    if (p.dwell >= DWELL_S) { p.dwell = -1; hand.hold = 0; this.#click(p, p.hover); }
   }
   #setHover(p, el) {
     if (p.hover === el) return;
-    if (p.hover) { p.hover.classList.remove('hover'); p.lastHover = p.hover; p.hoverEnd = performance.now(); }
-    p.hover = el || null;
-    if (p.hand) p.hand.hot = !!el;
+    const now = performance.now();
+    if (p.hover) { p.hover.classList.remove('hover'); p.lastHover = p.hover; p.hoverEnd = now; }
+    p.hover = el || null; p.hoverAt = now; p.dwell = 0;
+    if (p.hand) { p.hand.hot = !!el; if (!el) p.hand.snap = null; }
     if (el) { el.classList.add('hover'); this.sys.sound.play('hover'); }
   }
 
   #down(p) {
-    let { el, tap } = pickAt(p.x, p.y, { reach: HAND_REACH, keep: p.hover });
-    // O que estava destacado quando os dedos fecharam é o que a pessoa quis tocar.
-    if (!tap && p.lastHover?.isConnected && performance.now() - p.hoverEnd < 240 && !this.sys.worldApp) el = tap = p.lastHover;
-    Object.assign(p, { down: true, t0: performance.now(), sx: p.x, sy: p.y, lx: p.x, ly: p.y, moved: false, held: false, drag: null, world: false, scroll: null, target: el, vx: 0, vy: 0 });
+    const now = performance.now();
+    let { el, tap } = pickAt(this.sys, p.x, p.y, { reach: HAND_REACH, stick: HAND_STICK, keep: p.hover });
+    // Fechar os dedos empurra a mira. O botão que já estava destacado é o que a pessoa quis tocar.
+    const aimed = p.hover?.isConnected ? now - p.hoverAt > 130 && p.hover : !this.sys.worldApp && p.lastHover?.isConnected && now - p.hoverEnd < 340 && p.lastHover;
+    if (aimed && aimed !== tap && !(tap && aimed.contains(tap))) el = tap = aimed;
+    Object.assign(p, { down: true, t0: now, sx: p.x, sy: p.y, lx: p.x, ly: p.y, moved: false, held: false, fired: false, drag: null, world: false, scroll: null, scrolled: 0, tap: null, target: el, vx: 0, vy: 0 });
     this.momentum = this.momentum.filter(m => !m.el.contains(el));
     const win = el?.closest?.('.win');
     if (win) this.sys.wm.focus(this.sys.wm.list.find(w => w.el === win) || this.sys.wm.focused);
 
     const drag = el?.closest?.('[data-drag]');
     if (drag?.__drag) { if (drag.__drag.start(p) !== false) p.drag = drag.__drag; return; }
-    if (el === this.sys.worldCanvas || !el) {
+    if (!el) {
       this.sys.rayFrom(p.x, p.y, p.ray);
       p.world = !!this.sys.worldApp?.down(p);
       if (p.world) return;
     }
-    p.tap = tap;
-    p.tap?.classList.add('pressed');
-    if (p.tap) this.sys.sound.play('press');
-    p.repeat = p.tap?.dataset.repeat != null;
+    p.tap = tap; p.repeat = tap?.dataset.repeat != null;
+    if (!tap) return;
+    tap.classList.add('pressed'); setTimeout(() => tap.classList.remove('pressed'), 420);
+    // Fora de uma lista não há o que rolar: o clique vale já ao encostar os dedos, sem esperar soltar.
+    if (!findScroller(el, true) && !findScroller(el, false)) { p.fired = true; this.#click(p, tap); } else this.sys.sound.play('press');
   }
 
   #move(p, dt) {
@@ -534,27 +524,27 @@ export class InteractionManager {
     if (p.drag) { p.drag.move?.(p); return; }
     if (p.world) { this.sys.rayFrom(p.x, p.y, p.ray); this.sys.worldApp?.move?.(p, dt); return; }
     const age = (performance.now() - p.t0) / 1000;
-    const dx = p.x - p.sx, dy = p.y - p.sy;
-    if (!p.moved && Math.hypot(dx, dy) > 12) {
-      p.moved = true; hand.hold = 0;
-      p.tap?.classList.remove('pressed');
-      const [ex, ey] = this.sys.unroll(dx, dy);
-      p.scroll = findScroller(p.target, Math.abs(ex) > Math.abs(ey));
+    if (p.fired) { if (p.repeat && age > .45 && performance.now() - (p.lastRepeat || 0) > 70) { p.lastRepeat = performance.now(); this.#click(p, p.tap); } return; }
+    const dx = p.x - p.sx, dy = p.y - p.sy, slack = Math.max(18, Math.max(this.sys.view.W, this.sys.view.H) * .026);
+    if (!p.moved && p.target && Math.hypot(dx, dy) > slack) {
+      const [ex, ey] = this.sys.unroll(dx, dy), side = Math.abs(ex) > Math.abs(ey);
+      p.scroll = findScroller(p.target, side) || findScroller(p.target, !side);
+      if (p.scroll) { p.moved = true; hand.hold = 0; p.tap?.classList.remove('pressed'); }
       p.lx = p.x; p.ly = p.y;
     }
     if (p.scroll) {
       const [ex, ey] = this.sys.unroll(p.x - p.lx, p.y - p.ly);
       const k = p.target.closest('#spatial') ? 1 / this.sys.wm.scale : 1;
-      const d = p.scroll.horizontal ? ex * k : ey * k;
+      const d = (p.scroll.horizontal ? ex : ey) * k;
       if (p.scroll.horizontal) p.scroll.el.scrollLeft -= d; else p.scroll.el.scrollTop -= d;
-      p.vy += (d / Math.max(dt, .008) - p.vy) * .3;
+      p.scrolled += d; p.vy += (d / Math.max(dt, .008) - p.vy) * .3;
       p.lx = p.x; p.ly = p.y;
       return;
     }
-    if (p.moved || p.held) return;
-    if (p.repeat) { if (age > .45 && performance.now() - (p.lastRepeat || 0) > 70) { p.lastRepeat = performance.now(); this.#click(p); p.repeated = true; } return; }
+    // Pinça parada no vazio abre o menu. Em cima de um botão, ela é sempre um clique.
+    if (p.held || p.tap || Math.hypot(dx, dy) > slack * 2) { hand.hold = 0; return; }
     hand.hold = clamp((age - .3) / (HOLD_MENU_S - .3), 0, 1);
-    if (age >= HOLD_MENU_S) { p.held = true; hand.hold = 0; p.tap?.classList.remove('pressed'); this.sys.toggleMenu(); }
+    if (age >= HOLD_MENU_S) { p.held = true; hand.hold = 0; this.sys.toggleMenu(); }
   }
 
   #release(p, cancelled) {
@@ -564,18 +554,25 @@ export class InteractionManager {
     p.tap?.classList.remove('pressed');
     if (p.drag) { p.drag.end?.(p); return; }
     if (p.world) { this.sys.worldApp?.up?.(p); return; }
-    if (p.scroll) { if (Math.abs(p.vy) > 60) this.momentum.push({ ...p.scroll, v: p.vy }); return; }
-    if (cancelled || p.moved || p.held || p.repeated) { p.repeated = false; return; }
-    this.#click(p);
+    if (p.fired || p.held) return;
+    const age = performance.now() - p.t0;
+    if (p.scroll) {
+      // Pinça curta que mal rolou era um clique com a mão tremendo.
+      if (p.tap && age < 420 && Math.abs(p.scrolled) < 46) { if (p.scroll.horizontal) p.scroll.el.scrollLeft += p.scrolled; else p.scroll.el.scrollTop += p.scrolled; this.#click(p, p.tap); return; }
+      if (Math.abs(p.vy) > 60) this.momentum.push({ ...p.scroll, v: p.vy });
+      return;
+    }
+    if (cancelled && age > 1500) return;             // a câmera perdeu a mão no meio da pinça: o clique ainda vale
+    this.#click(p, p.tap || p.target);
   }
 
-  #click(p) {
-    const t = p.target;
+  #click(p, t) {
     if (!t?.isConnected) return;
     if (t.tagName === 'IFRAME') { t.dispatchEvent(new CustomEvent('handtap', { bubbles: true })); return; }
     if (t.closest('[data-touch-only]')) { this.sys.toast('Toque com o dedo', 'O iOS só libera este campo com um toque real na tela.', 'phone'); return; }
-    if (p.tap) this.sys.sound.play(p.tap.classList.contains('key') ? 'key' : 'click');
-    t.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window, clientX: p.sx, clientY: p.sy }));
+    if (t.matches(TAPPABLE)) this.sys.sound.play(t.classList.contains('key') ? 'key' : 'click');
+    if (p.hand) p.hand.ping = 1;
+    t.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window, clientX: p.sx ?? p.x, clientY: p.sy ?? p.y }));
   }
 
   #inertia(dt) {
@@ -601,7 +598,7 @@ export class InteractionManager {
     document.addEventListener('pointerdown', e => {
       clearTimeout(t?.timer); t = null;
       if (!e.isPrimary || e.button !== 0 || this.sys.state.game || !e.target.closest?.('#spatial')) return;
-      const { tap } = pickAt(e.clientX, e.clientY, { el: e.target, reach: FINGER_REACH });
+      const { tap } = pickAt(this.sys, e.clientX, e.clientY, { reach: FINGER_REACH, touch: true });
       if (tap && !tap.closest('[data-drag]')) t = { tap, id: e.pointerId, x: e.clientX, y: e.clientY, up: 0, timer: 0 };
     }, true);
     document.addEventListener('pointercancel', () => { t = null; }, true);

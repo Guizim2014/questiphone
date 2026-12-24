@@ -16,9 +16,10 @@ import { WindowManager, InteractionManager, SpatialPanel, PX, h, icon } from './
 import { NativeInput, VirtualKeyboard } from './virtual-keyboard.js';
 import { RoomSpace } from './space.js';
 import { createApps } from './apps.js';
+import { Tour, TOUR_VERSION } from './tour.js';
 
 const $ = id => document.getElementById(id);
-const DEG = Math.PI / 180;
+const DEG = Math.PI / 180, CSS_SCALE = 400;
 const { clamp } = THREE.MathUtils;
 const damp = (a, b, l, dt) => a + (b - a) * (1 - Math.exp(-l * dt));
 
@@ -26,7 +27,7 @@ const damp = (a, b, l, dt) => a + (b - a) * (1 - Math.exp(-l * dt));
 const CAMERA_FOV = 64;
 const DEFAULTS = {
   mode: 'mr', theme: 'sunset', volume: .8, ptBright: 1, smoothing: .5, cameraFov: CAMERA_FOV,
-  eyeHeight: 1.6, hands: true, engine: 'auto', detail: 640, quality: 'auto', autoHide: true, welcomed: false,
+  eyeHeight: 1.6, hands: true, engine: 'auto', detail: 640, quality: 'auto', autoHide: true, dwell: false, tour: 0,
 };
 
 /* ================================================================== ambiente */
@@ -339,7 +340,8 @@ class HorizonSystem {
     this.renderer = new THREE.WebGLRenderer({ canvas: this.worldCanvas, alpha: true, antialias: true, powerPreference: 'high-performance' });
     this.renderer.setClearColor(0, 0);
     this.worldCanvas.addEventListener('webglcontextlost', e => { e.preventDefault(); this.toast('O gráfico foi interrompido', 'Recarregue a página se a imagem não voltar.', 'warn'); });
-    this.cssRenderer = new CSS3DRenderer({ element: $('spatial') });
+    // Janelas em escala de pixels, não de metros: em metros, o Safari arredonda posições e o toque erra o alvo.
+    this.cssRenderer = new CSS3DRenderer({ element: $('spatial') }); this.cssScene.scale.setScalar(CSS_SCALE); this.cssCamera = new THREE.PerspectiveCamera();
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), .04).texture;
@@ -364,6 +366,7 @@ class HorizonSystem {
     this.apps = createApps(this);
     this.dock = new Dock(this);
     this.interaction = new InteractionManager(this);
+    this.tour = new Tour(this); this.handState = { k: 0, ready: false, failed: false };
     this.wm.onchange = () => this.dock.refresh();
 
     this._ray = new THREE.Ray(); this._v = new THREE.Vector3();
@@ -411,8 +414,8 @@ class HorizonSystem {
       audioP.then(ok => { mark('step-audio', ok, ok ? 'Ativo' : 'Bloqueado'); return ok; }, () => { mark('step-audio', false, 'Bloqueado'); return false; }),
     ]);
     this.state.camera = camera === true;
-    if (audio) this.sound.play('startup');
-    await new Promise(r => setTimeout(r, 450));
+    await new Promise(r => setTimeout(r, 420));
+    const intro = this.tour.intro();
 
     this.setMode(this.state.camera ? this.settings.mode : 'vr', { instant: true, silent: true });
     $('hud').hidden = false; document.body.classList.remove('booting');
@@ -420,13 +423,12 @@ class HorizonSystem {
     this.last = performance.now(); requestAnimationFrame(t => this.#loop(t));
     try { this.wake = await navigator.wakeLock?.request('screen'); } catch { /* opcional */ }
 
-    setTimeout(() => { this.recenter(true); this.dock.summon(); this.sound.play('menuOpen'); }, 500);
     if (this.state.camera) this.startHands();
-    else this.toast('Sem câmera', this.#cameraError(camera), 'warn', { ms: 9000 });
-    setTimeout(() => {
-      if (!this.gyro.active) this.hint(gyro === 'denied' ? 'Movimento negado. Arraste a tela para olhar ao redor.' : 'Arraste a tela para olhar ao redor.', 6000);
-      else if (!this.settings.welcomed) { this.hint('Pince o ar para clicar. Palma aberta para a câmera abre o menu.', 8000); this.set('welcomed', true); }
-    }, 1700);
+    await intro;
+    if (this.settings.tour < TOUR_VERSION) await this.tour.run();
+    this.recenter(true); this.dock.summon(); this.sound.play('menuOpen');
+    if (!this.state.camera) this.toast('Sem câmera', this.#cameraError(camera), 'warn', { ms: 9000 });
+    if (!this.gyro.active) setTimeout(() => this.hint(gyro === 'denied' ? 'Movimento negado. Arraste a tela para olhar ao redor.' : 'Arraste a tela para olhar ao redor.', 6000), 900);
   }
 
   #cameraError(e) {
@@ -458,14 +460,16 @@ class HorizonSystem {
 
   async startHands() {
     if (!this.settings.hands || !this.state.camera) return;
+    const st = this.handState = { k: 0, ready: false, failed: false };
     const t = this.toast('Ativando mãos', 'Baixando o modelo de rastreamento…', 'hand', { ms: 0, progress: true });
     this.hands.engine.detailSize = this.settings.detail;
     try {
-      await this.hands.start({ preferred: this.settings.engine, onProgress: k => { t.progress(k); if (k >= 1) t.text('Preparando o detector…'); } });
+      await this.hands.start({ preferred: this.settings.engine, onProgress: k => { st.k = k; t.progress(k); if (k >= 1) t.text('Preparando o detector…'); } });
       t.close();
-      if (this.hands.engine.mode !== 'off') this.toast('Mãos prontas', 'Coloque a mão atrás do iPhone, à vista da câmera.', 'hand');
+      st.ready = this.hands.engine.mode !== 'off';
+      if (st.ready) this.toast('Mãos prontas', 'Coloque a mão atrás do iPhone, à vista da câmera.', 'hand');
     } catch (err) {
-      console.error('[mãos]', err); t.close();
+      console.error('[mãos]', err); t.close(); st.failed = true;
       this.toast('Mãos indisponíveis', 'Não foi possível carregar o rastreamento. Use o toque na tela.', 'warn', { ms: 8000 });
     }
   }
@@ -592,6 +596,7 @@ class HorizonSystem {
 
   /* ---- menu, recentrar, avisos ---- */
   toggleMenu() {
+    if (this.tour.active) return;
     if (this.dock.isOpen) { this.dock.hide(); this.sound.play('menuClose'); }
     else { this.dock.summon(); this.sound.play('menuOpen'); }
   }
@@ -679,7 +684,8 @@ class HorizonSystem {
 
     if (!this.state.game) {
       this.wm.update(dt); this.dock.panel.update(dt); this.keyboard.update(dt);
-      this.cssRenderer.render(this.cssScene, this.camera);
+      const c = this.cssCamera; c.position.copy(this.camera.position).multiplyScalar(CSS_SCALE); c.quaternion.copy(this.camera.quaternion); c.projectionMatrix.copy(this.camera.projectionMatrix);
+      this.cssRenderer.render(this.cssScene, c);
     }
     this.renderer.render(this.scene, this.camera);
     this.handRenderer.render(this.state.gameCapture ? [] : this.hands.hands, this.view, true);

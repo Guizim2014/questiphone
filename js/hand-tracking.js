@@ -14,9 +14,13 @@ const LIB = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0';
 const MODEL = 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
 
 /** Distância entre as polpas do polegar e do indicador, em palmas. */
-export const PINCH_ON = .30;
-export const PINCH_OFF = .44;
-const PINCH_SOFT = .39;            // fecha aqui só se o movimento de pinça for claro
+export const PINCH = { on: .33, off: .48, soft: .42 };      // soft: fecha aqui só se o movimento de pinça for claro
+/** closed: quanto a pinça desta pessoa mede quando os dedos se tocam. O tutorial mede e grava. */
+export function tunePinch(closed) {
+  if (!(closed > 0 && closed < .6)) return;
+  PINCH.on = Math.min(.42, Math.max(.24, closed + .13)); PINCH.soft = PINCH.on + .09; PINCH.off = PINCH.on + .15;
+}
+try { tunePinch(parseFloat(localStorage.getItem('hz.pinch'))); } catch { /* sem armazenamento */ }
 const HOLD_MENU_S = 1.2;
 const PALM_MENU_S = .8;
 const LOST_GRACE_MS = 260;
@@ -97,7 +101,7 @@ class HandEngine {
     if (gen !== this._gen) return;
     const options = {
       runningMode: 'VIDEO', numHands: 2,
-      minHandDetectionConfidence: .55, minHandPresenceConfidence: .55, minTrackingConfidence: .55,
+      minHandDetectionConfidence: .5, minHandPresenceConfidence: .45, minTrackingConfidence: .45,
     };
     this._launch = { model, options };
     if (preferred === 'auto') {
@@ -261,7 +265,7 @@ export class HandState {
     this.events = [];
 
     // Preenchido pela interação e lido pelo desenho do cursor.
-    this.hold = 0; this.hot = false; this.hitDist = 2; this.pointing = true;
+    this.hold = 0; this.hot = false; this.snap = null; this.snapX = this.snapY = 0; this.ping = 0; this.hitDist = 2; this.pointing = true;
     this.mismatch = 0;
   }
 
@@ -302,7 +306,7 @@ export class HandState {
     const before = this.ratio;
     this.ratio += (ratio - this.ratio) * (ratio < this.ratio ? .85 : .7);
     this.fall = Math.max(this.fall * Math.exp(-step * 7), (before - this.ratio) / step);     // velocidade recente de fechamento, em palmas/s
-    this.strength = clamp((.72 - this.ratio) / (.72 - PINCH_ON), 0, 1);
+    this.strength = clamp((.72 - this.ratio) / (.72 - PINCH.on), 0, 1);
 
     const ext = (tip, pip) => dist3(w, tip, 0) > dist3(w, pip, 0) * 1.12;
     const curl = (tip, pip) => dist3(w, tip, 0) < dist3(w, pip, 0) * 1.04;
@@ -316,12 +320,12 @@ export class HandState {
     // Solta em relação ao ponto mais fechado daquela pinça, para não escapar no meio de um arraste.
     const confirm = this.rate < 15 ? 1 : 2;            // detector lento: uma leitura já basta
     if (!this.pinching) {
-      const stopped = before - this.ratio < .02 && this.ratio < PINCH_SOFT && this.fall > 1.3;
-      this._pinchVotes = (this.ratio < PINCH_ON || stopped) && !this.fist ? this._pinchVotes + 1 : 0;
-      if (this._pinchVotes >= confirm || (this._pinchVotes && this.ratio < .16)) { this.closest = this.ratio; this.#setPinch(true, t); }
+      const stopped = before - this.ratio < .02 && this.ratio < PINCH.soft && this.fall > 1.3;
+      this._pinchVotes = (this.ratio < PINCH.on || stopped) && !this.fist ? this._pinchVotes + 1 : 0;
+      if (this._pinchVotes >= confirm || (this._pinchVotes && (this.ratio < PINCH.on - .1 || (this.ratio < PINCH.on && this.fall > 2.2)))) { this.closest = this.ratio; this.#setPinch(true, t); }
     } else {
       this.closest = Math.min(this.closest, this.ratio);
-      const off = clamp(this.closest + .17, .38, PINCH_OFF + .06);
+      const off = clamp(this.closest + .17, PINCH.on + .08, PINCH.off + .06);
       this._pinchVotes = this.ratio > off ? this._pinchVotes + 1 : 0;
       if (this._pinchVotes >= confirm || this.ratio > .6) this.#setPinch(false, t);
     }
@@ -380,7 +384,7 @@ export class HandState {
 
   /** A cada quadro desenhado. */
   update(dt, now, view, grace = LOST_GRACE_MS) {
-    if (this.visible && now - this.lastSeen > grace) this.lose();
+    if (this.visible && now - this.lastSeen > (this.pinching ? grace * 1.6 : grace)) this.lose();
     this.alpha += ((this.visible ? 1 : 0) - this.alpha) * (1 - Math.exp(-dt * (this.visible ? 16 : 10)));
     if (!this.visible) { if (this.alpha < .01) this.alpha = 0; return; }
 
@@ -656,11 +660,11 @@ export class HandRenderer {
     ray.frustumCulled = false; ray.renderOrder = 13; group.add(ray);
 
     const cursor = new THREE.Mesh(quad, new THREE.ShaderMaterial({
-      uniforms: { uAlpha, uPinch, uPress: { value: 0 }, uHold: { value: 0 }, uHot: { value: 0 } },
+      uniforms: { uAlpha, uPinch, uPress: { value: 0 }, uHold: { value: 0 }, uHot: { value: 0 }, uPing: { value: 0 } },
       transparent: true, depthTest: false, depthWrite: false,
       vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }',
       fragmentShader: /* glsl */`
-        varying vec2 vUv; uniform float uAlpha, uPinch, uPress, uHold, uHot;
+        varying vec2 vUv; uniform float uAlpha, uPinch, uPress, uHold, uHot, uPing;
         float ring(float d, float r, float w) { return smoothstep(w + .025, w - .025, abs(d - r)); }
         void main() {
           vec2 p = (vUv - .5) * 2.; float d = length(p);
@@ -675,6 +679,8 @@ export class HandRenderer {
           float h = ring(d, .82, .06) * step(ang, uHold) * step(.001, uHold);
           vec3 c = mix(vec3(0., .05, .12), col, a); float al = max(a, shade);
           c = mix(c, vec3(.55, .82, 1.), h); al = max(al, h);
+          float wave = ring(d, mix(.95, .3, uPing), .05) * uPing;                 // onda que confirma o clique
+          c = mix(c, vec3(.6, .88, 1.), wave); al = max(al, wave);
           gl_FragColor = vec4(c, al * uAlpha);
         }`,
     }));
@@ -721,7 +727,10 @@ export class HandRenderer {
     const show = pointerEnabled && h.pointing;
     m.ray.visible = m.cursor.visible = show;
     if (!show) return;
-    const D = h.hitDist, ex = (h.cursor.x - view.W / 2) / view.f * D, ey = -(h.cursor.y - view.H / 2) / view.f * D;
+    // Perto de um botão, a mira encosta nele: o que se vê é exatamente o que será clicado.
+    const want = h.snap && !h.pinching ? h.snap : null;
+    if (!h.pinching) { h.snapX += ((want ? want.x - h.cursor.x : 0) - h.snapX) * .4; h.snapY += ((want ? want.y - h.cursor.y : 0) - h.snapY) * .4; }
+    const D = h.hitDist, ex = (h.cursor.x + h.snapX - view.W / 2) / view.f * D, ey = -(h.cursor.y + h.snapY - view.H / 2) / view.f * D;
     const sx = (c[12] + c[24]) / 2, sy = (c[13] + c[25]) / 2, sz = (c[14] + c[26]) / 2;
 
     // Fita voltada para a câmera, com a mesma largura em pixels nas duas pontas.
@@ -737,6 +746,7 @@ export class HandRenderer {
     u.uPress.value += ((h.pinching ? 1 : 0) - u.uPress.value) * .5;
     u.uHot.value += ((h.hot ? 1 : 0) - u.uHot.value) * .3;
     u.uHold.value = Math.max(h.hold, h.palmProgress);
+    h.ping *= .88; if (h.ping < .02) h.ping = 0; u.uPing.value = h.ping;
   }
 }
 
