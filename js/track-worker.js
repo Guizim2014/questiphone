@@ -48,6 +48,8 @@ async function handle(m) {
   }
   else if (!tr) return;
   else if (m.type === 'floor') { tr.floorMode = m.on; if (!m.on) tr.floorSeen = true; }
+  else if (m.type === 'measure') tr.measure(m.tag, m.rho, m.sure, m.grid);
+  else if (m.type === 'warp') tr.reshape(m.fixes);
   else if (m.type === 'save') postMessage({ type: 'saved', map: tr.save() });
   else if (m.type === 'frame') {
     const t0 = performance.now();
@@ -66,7 +68,8 @@ async function handle(m) {
     const out = { type: 'pose', t: m.t, seq: m.seq, state: r.state, lost: r.lost, p: Array.from(r.p), yaw, lag, ms: performance.now() - t0, read, inliers: tr.stats.inliers, tried: tr.stats.tried, kfs: tr.kfs.length };
     if (tr.frame % 6 === 0) { let n = 0, b = 0; for (const p of tr.points) if (p.mature) { n++; if (p.floor) b++; } out.firm = n; out.firmFloor = b; out.lens = tr.focalEstimate; }
     if (m.cloud) { const c = []; for (const p of tr.points) if (p.seen > tr.frame - 4) c.push(p.X[0], p.X[1], p.X[2], p.mature ? 1 : 0); out.cloud = Float32Array.from(c); }
-    if (m.anchors) { out.anchors = found ? tr.anchors() : null; out.R = Array.from(mul(expSO3(0, 0, 0), r.R)); out.f = tr.f; out.id = m.anchors; }
+    out.bridge = !!tr.bridge && r.state === 'ok' && r.lost > 0;
+    if (m.anchors) { const see = found || out.bridge; out.anchors = see ? tr.anchors() : null; out.probe = see ? tr.probe(m.anchors) : null; out.R = Array.from(mul(expSO3(0, 0, 0), r.R)); out.f = tr.f; out.id = m.anchors; }
     postMessage(out);
   }
 }

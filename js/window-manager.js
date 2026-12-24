@@ -14,7 +14,6 @@ import { TAPPABLE, pickAt } from './aim.js';
 /** Metros por pixel CSS dentro do espaço 3D. */
 export const PX = .0016;
 const MAX_WINDOWS = 3;
-const Z = new THREE.Vector3(0, 0, 1);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const damp = (cur, goal, lambda, dt) => cur + (goal - cur) * (1 - Math.exp(-lambda * dt));
 
@@ -191,7 +190,7 @@ export class SpatialPanel {
     this.object = new StageObject(el);
     this.now = { yaw: 0, pitch: 0, dist: 2, scale: .84 };
     this.goal = { yaw: 0, pitch: 0, dist: 2, scale: 1 };
-    this.shown = false; this.object.visible = false; this.lock = null;
+    this.shown = false; this.object.visible = false;
     this._e = new THREE.Euler(0, 0, 0, 'YXZ');
     sys.cssScene.add(this.object);
   }
@@ -219,21 +218,12 @@ export class SpatialPanel {
   }
   update(dt) {
     if (!this.object.visible) return;
-    if (this.lock) { this.#fixed(dt); return; }
     const n = this.now, g = this.goal, eye = this.sys.camera.position;
     for (const k in g) n[k] = damp(n[k], g[k], this.lambda, dt);
     const cp = Math.cos(n.pitch);
     this.object.position.set(eye.x - Math.sin(n.yaw) * cp * n.dist, eye.y + Math.sin(n.pitch) * n.dist, eye.z - Math.cos(n.yaw) * cp * n.dist);
     this.object.quaternion.setFromEuler(this._e.set(n.pitch - this.tilt, n.yaw, 0));
     this.object.scale.setScalar(PX * n.scale);
-  }
-  /** Tela cheia: sai da pose da janela e gruda na tela, do tamanho dela. */
-  #fixed(dt) {
-    const L = this.lock, { camera, view, wm } = this.sys, o = this.object, d = wm.R * .8, q = (this._q ??= new THREE.Quaternion()).copy(camera.quaternion).multiply((this._r ??= new THREE.Quaternion()).setFromAxisAngle(Z, L.rot));
-    const p = (this._p ??= new THREE.Vector3()).set(0, 0, -d).applyQuaternion(camera.quaternion).add(camera.position), s = L.s * d / view.f;
-    L.k = Math.min(1, L.k + dt / .55); const k = L.k < .5 ? 4 * L.k ** 3 : 1 - (2 - 2 * L.k) ** 3 / 2;
-    o.position.lerpVectors(L.from.p, p, k); o.quaternion.slerpQuaternions(L.from.q, q, k); o.scale.setScalar(L.from.s + (s - L.from.s) * k);
-    o.flat = L.k >= 1 ? { s: L.s, rot: L.rot } : null;
   }
   dispose() { clearTimeout(this._t); this.sys.cssScene.remove(this.object); this.el.remove(); }
 }

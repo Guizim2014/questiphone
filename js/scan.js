@@ -4,19 +4,26 @@
  *   1 chão    a pessoa mostra um pedaço livre do chão e anda de lado: dá a escala real
  *   2 volta   cada foto vira profundidade no depth-worker.js e a sala vai aparecendo em malha
  *   3 pronto  chão, paredes, teto e móveis passam a esconder, segurar e sombrear os objetos 3D
+ *
+ * Modo avançado, para ambientes com muitos objetos: fotos maiores e mais próximas umas das outras, malha de
+ * 3 cm em vez de 5, cor que mostra onde ainda falta ver de perto e um marcador que leva até o ponto fraco.
  */
 import * as THREE from 'three';
-import { h, icon, iconButton } from './window-manager.js';
+import { h, icon, iconButton, segmented } from './window-manager.js';
 import { GRID } from './space.js';
 
 const { clamp } = THREE.MathUtils, D2R = Math.PI / 180;
 const memo = { get(k) { try { return localStorage.getItem(k); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch { /* bloqueado */ } }, del(k) { try { localStorage.removeItem(k); } catch { /* bloqueado */ } } };
 const metres = (v, d = 1) => v.toLocaleString('pt-BR', { minimumFractionDigits: d, maximumFractionDigits: d });
 const CLASSES = [['floor', 'Chão', 0x35e0a1], ['wall', 'Paredes', 0x4aa3ff], ['ceiling', 'Teto', 0xa98bff], ['object', 'Móveis', 0xffb648]];
+/** Quando vale tirar outra foto: giro, passo (m) e o quanto a câmera pode estar se mexendo (rad/s). */
+const PACE = { normal: { ang: 6.5, step: .11, still: .75 }, fine: { ang: 4.5, step: .07, still: .5 } };
+const MODES = { normal: ['Normal', 'Rápido. Paredes, teto e móveis, com detalhe de 5 cm.'], fine: ['Avançado', 'Para lugares cheios de objetos: detalhe de 3 cm, fotos maiores e uma segunda passada no fim. Demora mais.'] };
 const SECT = 24, BANDS = [[-38, .35], [-5, .5], [24, .15]];
 
 export class RoomScan {
-  constructor(sys) { this.sys = sys; this.stage = 'off'; }
+  constructor(sys) { this.sys = sys; this.stage = 'off'; this.mode = memo.get('hz.scan') === 'fine' ? 'fine' : 'normal'; }
+  get fine() { return this.mode === 'fine'; }
 
   /* ---- entrada ---- */
   open() {
@@ -31,10 +38,12 @@ export class RoomScan {
     const { sys } = this, { space } = sys; await space.ready;
     const old = space.room || space.stored?.room, tip = (n, t, b) => h('div', {}, h('i', { text: n }), h('b', { text: t }), b);
     const out = h('output', { text: metres(sys.settings.eyeHeight, 2) + ' m' }), step = d => { sys.set('eyeHeight', Math.round(clamp(sys.settings.eyeHeight + d, .8, 2.1) * 100) / 100); out.textContent = metres(sys.settings.eyeHeight, 2) + ' m'; };
+    const about = h('small', { text: MODES[this.mode][1] }), pick = segmented(Object.entries(MODES).map(([k, v]) => [k, v[0]]), this.mode, v => { this.mode = v; memo.set('hz.scan', v); about.textContent = MODES[v][1]; });
     this.#sheet(h('div', { class: 'sheet-card scan-card', role: 'dialog', 'aria-label': 'Escaneamento de sala' },
       h('header', {}, h('span', { class: 'app-ic g-green', html: icon('scan') }), h('h2', { text: 'Escaneamento de sala' }), iconButton('close', 'Fechar', () => this.#sheet(null))),
       old ? h('p', { class: 'scan-old', html: icon('check') }, h('span', { text: `Sala salva: ${this.#describe(old)}` })) : null,
       h('div', { class: 'scan-tips' }, tip('1', 'Chão', 'Mostre um pedaço livre do chão e dê um passo para o lado.'), tip('2', 'Volta', 'Gire devagar e mostre paredes, cantos e móveis.'), tip('3', 'Passeio', 'Ande por todo o espaço que você vai usar.')),
+      h('div', { class: 'scan-mode' }, pick, about),
       h('div', { class: 'scan-height' }, h('div', {}, h('b', { text: 'Altura do iPhone até o chão' }), h('small', { text: 'É ela que deixa tudo em tamanho real. Meça como você vai segurar.' })), h('div', { class: 'stepper' }, iconButton('minus', 'Diminuir', () => step(-.05)), out, iconButton('plus', 'Aumentar', () => step(.05)))),
       h('button', { class: 'btn primary big', text: old ? 'Escanear de novo' : 'Começar', on: { click: () => this.start() } }),
       old ? h('div', { class: 'sheet-row' }, h('button', { class: 'btn', html: icon('eye'), on: { click: () => this.preview() } }, 'Ver a sala'), h('button', { class: 'btn danger', html: icon('trash'), on: { click: () => { space.erase(); this.#sheet(null); sys.toast('Sala apagada', 'Os objetos deixam de respeitar as paredes.', 'trash'); } } }, 'Apagar')) : null,
@@ -63,7 +72,7 @@ export class RoomScan {
       this.tick = (dt, now) => this.#update(dt, now); sys.updaters.add(this.tick);
       this.#depth();
     }
-    Object.assign(this, { stage: 'floor', t: 0, cover: new Float32Array(SECT * BANDS.length), pct: 0, steps: 0, missed: 0, waiting: false, viewR: null, yaw0: null, dir: 0, viewP: new THREE.Vector3(1e3, 0, 0), path: 0, lastP: null, box: null, found: {}, latest: null, born: new Map(), hintT: 0, moved: 0, slowT: 0 });
+    Object.assign(this, { stage: 'floor', t: 0, cover: new Float32Array(SECT * BANDS.length), pct: 0, steps: 0, missed: 0, waiting: false, viewR: null, yaw0: null, dir: 0, viewP: new THREE.Vector3(1e3, 0, 0), path: 0, lastP: null, box: null, found: {}, latest: null, born: new Map(), hintT: 0, moved: 0, slowT: 0, firm: 0, spot: null, polish: null });
     this.mesh.visible = false; this.points.visible = true; this.mesh.material.uniforms.uFade.value = 1; this.#chips(null); this.done.hidden = true; this.skip.hidden = true; this.guide.hidden = false;
     space.acquire('scan', { fresh: true }); space.cloudOn = true; space.oncloud = c => this.#cloud(c);
     space.worker?.postMessage({ type: 'floor', on: true });
@@ -92,13 +101,14 @@ export class RoomScan {
       if (w !== this.worker) return;
       if (m.type === 'progress') this.load.k = m.k;
       else if (m.type === 'preparing') this.load = { k: 1, text: 'Preparando a IA de profundidade' };
-      else if (m.type === 'ready') { memo.del('hz.depth.try'); this.ready = true; this.ep = m.ep; memo.set('hz.depth', m.ep === 'webgpu' ? 'GPU' : 'CPU'); }
+      else if (m.type === 'polish') { this.polish = m.k; const s = Math.ceil(m.left / 1000); this.#say('Refinando a sala', m.k > .08 && s > 2 ? `Reencaixando cada foto. Faltam uns ${s} segundos` : 'Reencaixando cada foto na sala'); }
+      else if (m.type === 'ready') { this.size = m.size; memo.del('hz.depth.try'); this.ready = true; this.ep = m.ep; memo.set('hz.depth', m.ep === 'webgpu' ? 'GPU' : 'CPU'); }
       else if (m.type === 'failed') this.#broken(m.message);
       else if (m.type === 'step') this.#step(m);
       else if (m.type === 'mesh') this.#mesh(m);
-      else if (m.type === 'room') this.#room(m.room);
+      else if (m.type === 'room') { if (m.fixes && m.room) this.sys.space.warp(m.fixes); this.#room(m.room); }
     };
-    w.postMessage({ type: 'init', gpu });
+    w.postMessage({ type: 'init', gpu, fine: this.fine });
   }
   #broken(msg) {
     console.warn('[escaneamento]', msg); memo.del('hz.depth.try'); this.sys.toast('Escaneamento indisponível', navigator.onLine ? 'Não foi possível preparar a IA de profundidade neste aparelho.' : 'Conecte à internet para baixar a IA na primeira vez.', 'warn', { ms: 8000 }); this.cancel();
@@ -106,17 +116,17 @@ export class RoomScan {
   #shoot(now) {
     const { space, camera } = this.sys; if (!this.ready || this.waiting || !space.tracking) return;
     // Só vale a pena uma foto nova se a vista mudou.
-    const ang = this.viewR ? this.viewR.angleTo(camera.quaternion) : 9, dist = this.viewP.distanceTo(camera.position);
-    if (ang < 7 * D2R && dist < .12 && now - this.shotT < 2600) return;
+    const ang = this.viewR ? this.viewR.angleTo(camera.quaternion) : 9, dist = this.viewP.distanceTo(camera.position), pace = PACE[this.mode];
+    if (ang < pace.ang * D2R && dist < pace.step && now - this.shotT < 2600) return;
     this.waiting = true; this.shotT = now;
-    space.snapshot(this.ep === 'webgpu' ? [448, 252] : [252, 140], .8, s => {
+    space.snapshot(this.size, pace.still, s => {
       if (!s || !this.worker || this.stage === 'off') { this.waiting = false; s?.bitmap.close?.(); return; }
       (this.viewR ??= new THREE.Quaternion()).copy(camera.quaternion); this.viewP.copy(camera.position); this.shotDims = [s.w, s.h, s.f];
       this.worker.postMessage({ type: 'depth', ...s }, [s.bitmap, s.anchors.buffer]);
     });
   }
   #step(m) {
-    this.waiting = false; if (m.ms) this.depthMs = m.ms; if (m.error) console.warn('[profundidade]', m.error);
+    this.waiting = false; if (m.fix) this.sys.space.measure(m.fix); if (m.ms) this.depthMs = m.ms; if (m.error) console.warn('[profundidade]', m.error);
     if (this.stage !== 'sweep') return;
     if (!m.ok) { this.missed++; return; }
     this.missed = 0; this.steps++; const [w, hh, f] = this.shotDims, R = m.R; let sum = 0, all = 0;
@@ -126,8 +136,11 @@ export class RoomScan {
       if (z > .2 && Math.abs(x / z) < w / 2 / f * .96 && Math.abs(v / z) < hh / 2 / f * 1.25) this.cover[i] = Math.min(1, this.cover[i] + .55);
       sum += this.cover[i] * weight; all += weight;
     } });
-    this.pct = sum / all; this.sys.sound.play('hover');
+    this.cov = sum / all; this.#progress(); this.sys.sound.play('hover');
   }
+
+  /** No modo avançado, ver tudo não basta: metade do progresso é ter visto bem, de perto e de mais de um lado. */
+  #progress() { const c = this.cov || 0; this.pct = this.fine ? c * .5 + Math.min(1, this.firm / .62) * .41 : c; }
 
   /* ---- malha viva ---- */
   #build() {
@@ -135,9 +148,9 @@ export class RoomScan {
     const cols = CLASSES.map(c => new THREE.Color(c[2]));
     this.mesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.ShaderMaterial({
       transparent: true, depthWrite: true, side: THREE.FrontSide,
-      uniforms: { uTime: { value: 0 }, uPulse: { value: 0 }, uFade: { value: 1 }, uSweep: { value: -1 }, uEye: { value: new THREE.Vector3() }, uYaw: { value: new THREE.Vector2(1, 0) }, uC: { value: cols } },
-      vertexShader: /* glsl */`attribute float aC, aT; uniform float uTime; uniform vec3 uC[4]; varying vec3 vW, vN, vCol; varying float vAge;
-        void main(){ vAge = uTime - aT; vN = normal; vCol = uC[int(aC + .5)]; vec3 p = position + normal * .09 * exp(-max(vAge, 0.) * 5.); vW = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.); }`,
+      uniforms: { uTime: { value: 0 }, uPulse: { value: 0 }, uFade: { value: 1 }, uSweep: { value: -1 }, uQ: { value: 0 }, uEye: { value: new THREE.Vector3() }, uYaw: { value: new THREE.Vector2(1, 0) }, uC: { value: cols } },
+      vertexShader: /* glsl */`attribute float aC, aT, aQ; uniform float uTime, uQ; uniform vec3 uC[4]; varying vec3 vW, vN, vCol; varying float vAge;
+        void main(){ vAge = uTime - aT; vN = normal; vCol = uC[int(aC + .5)]; if (uQ > .5) vCol = mix(vec3(1., .34, .12), mix(vCol, vec3(.2, .95, .55), .45), smoothstep(.12, .62, aQ)); vec3 p = position + normal * .09 * exp(-max(vAge, 0.) * 5.); vW = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.); }`,
       fragmentShader: GRID + /* glsl */`uniform float uPulse, uFade, uSweep; uniform vec3 uEye; varying vec3 vCol; varying float vAge;
         void main(){
           float d = distance(vW, uEye), g = grid(vW, vN, .2), fresh = exp(-max(vAge, 0.) * 1.5), born = smoothstep(0., .45, vAge);
@@ -153,16 +166,18 @@ export class RoomScan {
       vertexShader: 'attribute float aF; uniform float uPx; varying float vF; void main(){ vF = aF; vec4 m = modelViewMatrix * vec4(position, 1.); gl_PointSize = clamp(uPx * mix(9., 17., aF) / -m.z, 3., 26.); gl_Position = projectionMatrix * m; }',
       fragmentShader: 'uniform float uA; varying float vF; void main(){ float d = length(gl_PointCoord - .5) * 2.; float a = pow(max(0., 1. - d), 2.) + smoothstep(.34, .2, d); gl_FragColor = vec4(mix(vec3(.45, .7, 1.), vec3(.35, 1., .75), vF), a * uA * mix(.45, 1., vF)); }' }));
     this.points.frustumCulled = false; this.points.renderOrder = 4; this.root.add(this.mesh, this.points);
+    // Modo avançado: alvo que pulsa onde a malha ainda está fraca.
+    this.mark = new THREE.Group(); for (const [r, w] of [[.13, .012], [.055, .02]]) this.mark.add(new THREE.Mesh(new THREE.RingGeometry(r - w, r, 40), new THREE.MeshBasicMaterial({ color: 0xffd08a, transparent: true, depthTest: false, depthWrite: false, side: THREE.DoubleSide }))); this.mark.renderOrder = 7; this.mark.visible = false; this.root.add(this.mark);
   }
   #cloud(c) {
     const n = c.length / 4, p = new Float32Array(n * 3), f = new Float32Array(n); for (let i = 0; i < n; i++) { p.set(c.subarray(i * 4, i * 4 + 3), i * 3); f[i] = c[i * 4 + 3]; }
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(p, 3)); g.setAttribute('aF', new THREE.BufferAttribute(f, 1)); this.points.geometry.dispose(); this.points.geometry = g;
   }
   #mesh(m, instant) {
-    const n = m.pos.length / 3, t = new Float32Array(n), c = new Float32Array(n), now = this.t; let last = -1, lt = 0;
+    const n = m.pos.length / 3, t = new Float32Array(n), c = new Float32Array(n), q = m.sure || new Float32Array(n).fill(1), now = this.t; let last = -1, lt = 0;
     for (let i = 0; i < n; i++) { const a = m.age[i]; if (a !== last) { last = a; lt = instant ? -9 : this.born.get(a) ?? (this.born.set(a, now), now); } t[i] = lt; c[i] = m.cls[i]; }
-    const g = new THREE.BufferGeometry(), at = (k, a, s) => g.setAttribute(k, new THREE.BufferAttribute(a, s)); at('position', m.pos, 3); at('normal', m.nor, 3); at('aT', t, 1); at('aC', c, 1); g.setIndex(new THREE.BufferAttribute(m.idx, 1));
-    this.mesh.geometry.dispose(); this.mesh.geometry = g; this.mesh.visible = true; this.mesh.material.uniforms.uYaw.value.set(Math.cos(m.yaw), Math.sin(m.yaw)); this.latest = m; if (!instant) this.#chips(m);
+    const g = new THREE.BufferGeometry(), at = (k, a, s) => g.setAttribute(k, new THREE.BufferAttribute(a, s)); at('position', m.pos, 3); at('normal', m.nor, 3); at('aT', t, 1); at('aC', c, 1); at('aQ', q, 1); g.setIndex(new THREE.BufferAttribute(m.idx, 1));
+    this.mesh.geometry.dispose(); this.mesh.geometry = g; this.mesh.visible = true; this.mesh.material.uniforms.uYaw.value.set(Math.cos(m.yaw), Math.sin(m.yaw)); this.latest = m; this.mesh.material.uniforms.uQ.value = this.fine && !instant ? 1 : 0; if (instant) return; this.firm = m.firm || 0; this.spot = m.spot ? (this._spot ??= new THREE.Vector3()).fromArray(m.spot) : null; this.#progress(); this.#chips(m);
   }
 
   /* ---- painel ---- */
@@ -182,7 +197,7 @@ export class RoomScan {
   #say(title, sub = '', arrow = '') { if (this._said === title + sub + arrow) return; this._said = title + sub + arrow; this.title.textContent = title; this.sub.textContent = sub; this.arrow.className = 'sc-arrow ' + arrow; this.arrow.hidden = !arrow; }
   #chips(m) {
     if (!m) { for (const k in this.chip) { this.chip[k].classList.remove('on'); this.chip[k].lastChild.textContent = ''; } return; }
-    const n = m.walls.length, big = m.cls.reduce((s, c) => s + (c === 3), 0) * .0064;
+    const n = m.walls.length, big = m.cls.reduce((s, c) => s + (c === 3), 0) * (m.voxel || .08) ** 2;
     const vals = { floor: m.floorArea > .8 && `${metres(m.floorArea)} m²`, wall: n && String(n), ceiling: m.ceilingY && `${metres(m.ceilingY, 2)} m`, object: big > .7 && (m.furniture ? String(m.furniture) : 'sim') };
     for (const [k, v] of Object.entries(vals)) if (v) { const e = this.chip[k]; e.lastChild.textContent = v === 'sim' ? '' : v; if (!this.found[k]) { this.found[k] = true; e.classList.add('on'); this.sys.sound.play('pop'); } }
   }
@@ -194,7 +209,7 @@ export class RoomScan {
       c.beginPath(); c.arc(0, 0, r, a - step * .4, a + step * .4); c.lineWidth = b ? 9 : 15; c.lineCap = 'round'; c.strokeStyle = v > .5 ? (b ? '#35e0a1' : '#4aa3ff') : v > 0 ? 'rgba(125,190,255,.5)' : 'rgba(255,255,255,.16)'; c.stroke();
     }
     c.beginPath(); c.moveTo(0, -S / 2 + 1); c.lineTo(9, -S / 2 + 13); c.lineTo(-9, -S / 2 + 13); c.fillStyle = '#fff'; c.fill(); c.restore();
-    this.num.textContent = Math.round(Math.min(1, this.pct / .82) * 100) + '%';
+    this.num.textContent = Math.round((this.polish ?? Math.min(1, this.pct / .82)) * 100) + '%';
   }
 
   /* ---- guia ---- */
@@ -210,6 +225,8 @@ export class RoomScan {
     if (this.stage === 'floor') this.#floorGuide(I);
     else if (this.stage === 'sweep') { this.#shoot(now); if ((this.hintT -= dt) <= 0) { this.hintT = .25; this.#sweepGuide(I); this.#lens(I); } }
     else if (this.stage === 'done') { u.uSweep.value += dt * 3.2; if (u.uSweep.value > 11 && u.uFade.value > .55) u.uFade.value -= dt * .5; }
+    const M = this.mark, near = this.fine && this.stage === 'sweep' && this.spot && this.cov > .45; M.visible = !!near;
+    if (near) { M.position.lerp(this.spot, this.marked ? 1 - Math.exp(-dt * 5) : 1); this.marked = true; M.quaternion.copy(camera.quaternion); M.scale.setScalar(1 + .16 * Math.sin(this.t * 5)); } else this.marked = false;
     const A = this.points.material.uniforms.uA; A.value += ((this.stage === 'floor' ? 1 : this.stage === 'sweep' && !this.steps ? .9 : .28) - A.value) * (1 - Math.exp(-dt * 3)); this.points.visible = this.stage !== 'done';
     if ((this.ringT = (this.ringT || 0) - dt) <= 0) { this.ringT = .1; this.#paintRing(); }
   }
@@ -230,6 +247,11 @@ export class RoomScan {
     if (this.t < this.slowT) return this.#say('Mais devagar', 'Movimentos rápidos borram a imagem');
     if (this.missed > 3) return this.#say('Afaste-se um pouco', 'Mostre também o chão ou a quina entre a parede e o chão');
     if (I.tried > 20 && I.inliers < 16) return this.#say('Pouco detalhe aqui', 'Acenda a luz ou mostre um móvel junto');
+    if (this.fine && this.spot && this.cov > .72 && this.pct < .82) {      // o que falta agora é ver de perto
+      const s = this.sys.project(this.spot), { W, H } = this.sys.view, d = this.spot.distanceTo(this.sys.camera.position), out = !s.front || s.x < W * .08 || s.x > W * .92, v = s.y < H * .1 ? 'up' : s.y > H * .9 ? 'down' : '';
+      if (out) { const yaw = Math.atan2(-(this.spot.x - this.sys.camera.position.x), -(this.spot.z - this.sys.camera.position.z)), a = Math.atan2(Math.sin(yaw - gyro.yaw), Math.cos(yaw - gyro.yaw)); return this.#say('Falta ver um canto melhor', 'Siga a seta até o alvo', a > 0 ? 'left' : 'right'); }
+      return d > 1.25 ? this.#say('Chegue perto do alvo', 'Mostre os objetos de uns 80 cm', v) : this.#say('Mostre dos dois lados', 'Passe a câmera devagar em volta dos objetos', v || 'side');
+    }
     if (this.pct > .8) return this.moved < .8 ? this.#say('Agora ande pela sala', 'Mostre atrás dos móveis e os cantos') : this.#say('Sala mapeada', 'Mostre o que faltar ou toque em Concluir');
     // Aponta para o trecho vazio mais próximo.
     const cur = gyro.yaw, near = (b, lim) => { let best = 9; for (let s = 0; s < SECT; s++) if (this.cover[b * SECT + s] < .5) { let d = s / SECT * Math.PI * 2 - cur; d = Math.atan2(Math.sin(d), Math.cos(d)); if (Math.abs(d) < Math.abs(best)) best = d; } return Math.abs(best) < lim ? best : null; };
@@ -252,18 +274,19 @@ export class RoomScan {
 
   /* ---- resultado ---- */
   finish() {
-    if (this.stage !== 'sweep') return; this.stage = 'finish'; this.done.hidden = true; this.#say('Montando a sala', 'Achando paredes e móveis'); this.sys.sound.play('scan');
+    if (this.stage !== 'sweep') return; this.stage = 'finish'; this.done.hidden = true; this.polish = 0; this.#say('Montando a sala', 'Achando paredes e móveis'); this.sys.sound.play('scan');
     this.worker.postMessage({ type: 'finish' });
   }
   async #room(room) {
     const { sys } = this, { space } = sys;
     if (!room) { this.sys.toast('Faltou informação', 'Mostre um pouco mais da sala antes de concluir.', 'warn'); this.cancel(); return; }
-    this.#mesh(room, true); this.#chips(room); this.stage = 'done'; const u = this.mesh.material.uniforms; u.uSweep.value = 0; u.uFade.value = 1; this.#say('Sala pronta', this.#describe(room)); sys.sound.play('power');
+    this.#mesh(room, true); this.#chips(room); this.stage = 'done'; this.polish = null; const u = this.mesh.material.uniforms; u.uSweep.value = 0; u.uFade.value = 1; this.#say('Sala pronta', this.#describe(room)); sys.sound.play('power');
     space.setRoom(room); this.pct = 1; const saved = space.store();
     await new Promise(r => setTimeout(r, 2600)); if (this.stage !== 'done') return;
     const stat = (v, l) => h('div', {}, h('b', { text: v }), l), size = this.#size(room), n = room.walls.length, f = room.furniture;
     this.#sheet(h('div', { class: 'sheet-card scan-card', role: 'dialog', 'aria-label': 'Sala pronta' }, h('header', {}, h('span', { class: 'app-ic g-green', html: icon('check') }), h('h2', { text: 'Sala pronta' })),
       h('div', { class: 'arena-stats' }, stat(size ? `${metres(size[0])} × ${metres(size[1])}` : metres(room.floorArea) + ' m²', size ? 'metros' : 'de chão'), stat(n, n === 1 ? 'parede' : 'paredes'), stat(room.ceilingY ? metres(room.ceilingY, 2) + ' m' : '-', 'altura do teto'), stat(f, f === 1 ? 'móvel ou objeto' : 'móveis e objetos')),
+      h('p', { class: 'scan-old', html: icon('check') }, h('span', { text: `${this.fine ? 'Modo avançado: ' : ''}${room.shots} fotos, detalhe de ${Math.round(room.voxel * 100)} cm` })),
       h('p', { text: 'Os objetos 3D agora se apoiam nos seus móveis e somem atrás das suas paredes.' }),
       h('button', { class: 'btn primary big', text: 'Testar no Sandbox 3D', on: { click: () => this.#leave('sandbox') } }),
       h('div', { class: 'sheet-row' }, h('button', { class: 'btn', text: 'Fechar', on: { click: () => this.#leave() } }))));

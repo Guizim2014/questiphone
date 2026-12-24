@@ -124,6 +124,10 @@ export class RoomSpace {
     for (let i = 0, j = 0; i < o.length; i++, j += 4) o[i] = (d[j] * 77 + d[j + 1] * 150 + d[j + 2] * 29) >> 8; return o;
   }
   /** Pede uma foto com a pose exata e os pontos firmes daquele instante, para a IA de profundidade. */
+  /** A volta fechou: o mapa do rastreador recebe a mesma correção da sala. */
+  warp(fixes) { this.worker?.postMessage({ type: 'warp', fixes }); }
+  /** Distâncias que a IA mediu numa foto: voltam ao rastreador para a escala não escorregar. */
+  measure(fix) { this.worker?.postMessage({ type: 'measure', ...fix }); }
   snapshot(size, still, cb) { this.want = { size, still, cb, id: 0 }; }
 
   /* ---- posições que chegam ---- */
@@ -133,14 +137,14 @@ export class RoomSpace {
     if (m.type === 'error') { console.warn('[espaço]', m.message); this.busy = false; return; }
     if (m.type === 'saved') { this.onsaved?.(m.map); return; }
     if (m.type !== 'pose') return;
-    this.busy = false; const now = performance.now(), I = this.info, ok = m.state === 'ok' && !m.lost;
+    this.busy = false; const now = performance.now(), I = this.info, ok = m.state === 'ok' && (!m.lost || m.bridge);
     I.ms += (m.ms - I.ms) * .1; I.read = (I.read || 0) + (m.read - (I.read || 0)) * .1; I.inliers = m.inliers; I.tried = m.tried; I.kfs = m.kfs; if (this._lastPose) I.hz += (1000 / Math.max(1, now - this._lastPose) - I.hz) * .1; this._lastPose = now;
     if (m.firm != null) { I.firm = m.firm; I.floor = m.firmFloor; I.lens = m.lens; }
     if (m.lag) { this.lag = clamp(this.lag + m.lag, -.12, .15); memo.set('hz.lag', +this.lag.toFixed(4)); }
     if (m.cloud) this.oncloud?.(m.cloud);
     if (m.id && this.want?.id === m.id) {
       const W = this.want; this.want = null;
-      W.shot.then(bitmap => (m.anchors ? W.cb({ bitmap, w: W.w, h: W.h, R: m.R, p: m.p, f: m.f, anchors: m.anchors }) : (bitmap.close?.(), W.cb(null))), () => W.cb(null));
+      W.shot.then(bitmap => (m.anchors ? W.cb({ bitmap, w: W.w, h: W.h, R: m.R, p: m.p, f: m.f, anchors: m.anchors, probe: m.probe, tag: m.id, loose: m.bridge }) : (bitmap.close?.(), W.cb(null))), () => W.cb(null));
     }
     if (ok) {
       const t = m.t * 1000, dt = (t - this.poseT) / 1000, jump = this._v.fromArray(m.p).distanceTo(this.p) > .35 || Math.abs(wrap(m.yaw - this.yawFix)) > .12;

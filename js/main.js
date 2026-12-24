@@ -382,7 +382,7 @@ class HorizonSystem {
     this.level = 2; this.perf = { acc: 0, n: 0, bad: 0, good: 0, capped: 0 };
     this.#viewport(); this.view.f = this.#focalGoal(); this.#applyFocal();
     this.applyQuality(); this.wm.relayout(); this.#listeners();
-    this.video.style.setProperty('--pt-bright', this.settings.ptBright);
+    this.#ptBright(this.settings.ptBright);
   }
 
   /* ---- preferências ---- */
@@ -392,7 +392,7 @@ class HorizonSystem {
     try { localStorage.setItem('hz.settings', JSON.stringify(this.settings)); } catch { /* modo privado */ }
     if (key === 'volume') this.sound.setVolume(value);
     if (key === 'smoothing') this.gyro.smoothing = value;
-    if (key === 'ptBright') this.video.style.setProperty('--pt-bright', value);
+    if (key === 'ptBright') this.#ptBright(value);
     if (key === 'theme') this.env.setTheme(value);
     if (key === 'quality') this.applyQuality();
     if (key === 'handStyle') this.handRenderer.setStyle(value);
@@ -529,7 +529,7 @@ class HorizonSystem {
     this.#sizeCanvases();
   }
   #sizeCanvases() {
-    const { W, H } = this.view, dpr = Math.min(devicePixelRatio || 1, [1, 1.5, 2][this.level]);
+    const { W, H } = this.view, dpr = Math.min(devicePixelRatio || 1, [1, 1.5, 2][this.level], this.state.dprCap || 9);
     this.renderer.setPixelRatio(dpr); this.renderer.setSize(W, H, false);
     this.handRenderer.resize(W, H, Math.min(devicePixelRatio || 1, this.level ? 2 : 1.25), this.camera.fov);
     this.env.uPx.value = this.home.uPx.value = H * dpr / 720;
@@ -544,6 +544,8 @@ class HorizonSystem {
     }
     return H / 2 / Math.tan((portrait ? 78 : 52) * DEG / 2);
   }
+  /** Sem brilho para mudar, sem filtro: um filtro de tela cheia sobre a câmera custa caro a cada quadro. */
+  #ptBright(v) { this.video.style.setProperty('--pt-bright', v); this.video.style.filter = Math.abs(v - 1) < .01 ? 'none' : ''; }
   #applyFocal() {
     const { W, H, f } = this.view, fov = 2 * Math.atan(H / 2 / f) / DEG;
     this.camera.aspect = W / H; this.camera.fov = fov; this.camera.updateProjectionMatrix();
@@ -552,6 +554,8 @@ class HorizonSystem {
   }
 
   /* ---- desempenho ---- */
+  /** Limite de nitidez pedido por um jogo rápido: menos pontos na tela, mais quadros por segundo. */
+  capPixels(v) { this.state.dprCap = v; this.#sizeCanvases(); }
   applyQuality() {
     const q = this.settings.quality;
     this.level = q === 'auto' ? 2 : +q;
@@ -743,7 +747,7 @@ class HorizonSystem {
       this.stage.render(this.cssScene, this.camera, this.view.f);
     }
     this.renderer.render(this.scene, this.camera);
-    this.handRenderer.render(this.state.gameCapture ? [] : this.hands.hands, this.view, true);
+    const see = !this.state.gameCapture || this.arena?.showHands; this.handRenderer.render(see ? this.hands.hands : [], this.view, !this.state.gameCapture);
   }
 }
 

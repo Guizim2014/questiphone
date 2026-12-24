@@ -10,7 +10,7 @@ import * as THREE from 'three';
 
 export class StageObject extends THREE.Object3D {
   constructor(el) {
-    super(); this.element = el; this.css = ''; this.z = 0; this.rank = 0; this.hiddenBehind = false; this.flat = null;
+    super(); this.element = el; this.css = ''; this.z = 0; this.rank = 0; this.hiddenBehind = false;
     Object.assign(el.style, { position: 'absolute', left: '0', top: '0', transformOrigin: '0 0', pointerEvents: 'auto', userSelect: 'none', webkitUserSelect: 'none' });
     el.setAttribute('draggable', 'false');
     this.addEventListener('removed', () => el.remove());
@@ -43,11 +43,6 @@ export class Stage {
       const behind = d < .02; if (behind !== o.hiddenBehind) { o.hiddenBehind = behind; el.style.visibility = behind ? 'hidden' : ''; }
       if (behind) continue;
       o.z = o.position.distanceTo(camera.position);
-      if (o.flat) {                                                // preso à tela (cinema): conta exata, sem depender da câmera
-        const { s, rot } = o.flat, c = Math.cos(rot) * s, n = -Math.sin(rot) * s, css = `matrix3d(${[c, n, 0, 0, -n, c, 0, 0, 0, 0, 1, 0, W / 2 - (c * w - n * h) / 2, H / 2 - (n * w + c * h) / 2, 0, 1].map(v => +v.toFixed(5)).join()}`;
-        if (css !== o.css) { o.css = css; el.style.transform = css + ')'; }
-        continue;
-      }
       let css = 'matrix3d('; for (let i = 0; i < 16; i++) css += (i ? ',' : '') + +(e[i] / d).toPrecision(8);
       if (css !== o.css) { o.css = css; el.style.transform = css + ')'; }
     }

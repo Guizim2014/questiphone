@@ -107,6 +107,7 @@ export class Tracker {
     this.warp = new Float32Array((PATCH + 2) * (PATCH + 2)); this.cur = new Float32Array(PATCH * PATCH);
     this.gx = new Float32Array(PATCH * PATCH); this.gy = new Float32Array(PATCH * PATCH);
     this.lens = { cost: new Float64Array(LENS.length), n: 0 };     // custo acumulado de cada foco candidato
+    this.arm = { n: 0, d: 0, L: 0 };
     this.lag = { num: 0, den: 0 };             // atraso entre câmera e giroscópio, em segundos
     this.mask = [];                            // retângulos [x0, y0, x1, y1] com as mãos: nada ali pertence à sala
     this.floorMode = false;                    // o guia está pedindo para mostrar o chão
@@ -340,6 +341,7 @@ export class Tracker {
     if (scan) return { z: scan, s: .14 };
     const floor = r[1] < -.05 ? -p[1] / r[1] : 0;
     if (this.floorMode && floor && floor < 6) return { z: floor, s: .06, floor: true };
+    const deep = this.#deepAt(p, r, floor && floor < 6 ? floor : 2.4); if (deep) return deep;
     // Vizinhos já medidos na imagem.
     let sw = 0, sz = 0;
     for (const ob of near) { if (!ob.pt.mature) continue; const d = (ob.u - u) ** 2 + (ob.v - v) ** 2; if (d > 3000) continue; const w = 1 / (d + 60); sw += w; sz += w * ob.pt.rho_c; }
@@ -369,7 +371,7 @@ export class Tracker {
     const t0 = now(); this.frame++;
     const dt = this.t < 0 ? .033 : Math.min(.3, Math.max(.001, t - this.t)); this.t = t;
     const pyr = this.pyr = buildPyramid(gray, this.w, this.h, this.pyr), speed = Math.hypot(...omega);
-    const Rp = mul(this.corr, Rg);
+    const Rp = mul(this.corr, Rg), was = this.R;
     if (this.state === 'init') {
       this.R = Rp; this.#spawn(pyr, Rp, this.p, [], 140);
       if (this.points.length < 25) this.points.length = 0; else { this.state = 'ok'; this.#keyframe([...this.points].map(pt => ({ pt, u: pt.ref.u, v: pt.ref.v, ok: true })), Rp, Rp); }
@@ -385,7 +387,9 @@ export class Tracker {
     const lead = vis.filter(x => x.pt.mature || x.pt.obs > 3).slice(0, 36), reach = 2 + Math.min(3, Math.round(speed * .9)) + (this.lost ? 2 : 0);
     let tried = 0;
     for (const { pt } of lead) { tried++; if (this.#find(pt, pyr, Rp, pp, reach, out)) obs.push({ pt, u: out[0], v: out[1], z: out[2] }); }
-    const sr = (.22 + Math.min(1.6, speed * .55)) * D2R;
+    // Com poucos pontos firmes o giroscópio sabe mais do giro do que a imagem.
+    let firm = 0; for (const o of obs) if (o.pt.mature) firm++;
+    const sr = (.22 + Math.min(1.6, speed * .55)) * D2R * (firm < 14 ? .35 + .65 * firm / 14 : 1);
     let sol = obs.length >= 9 ? this.#solve(obs, Rp, pp, { sr, sp: .06 + dt * 1.5, wide: true }) : null;
     let Rn = Rp, pn = pp;
     if (sol && sol.inliers >= 8) { Rn = sol.R; pn = sol.p; }
@@ -404,15 +408,25 @@ export class Tracker {
     if (!fine) {
       this.lost++; this.good = 0; for (let k = 0; k < 3; k++) this.v[k] *= .5;
       this.R = Rp;
-      if (this.lost > 14) { this.state = 'lost'; this.lostAt = t; }
+      if (this.bridge && t - this.okT < 8) {
+        // Parede lisa no meio do escaneamento: segue pelo giroscópio e recomeça a medir dali.
+        for (let k = 0; k < 3; k++) this.p[k] += this.arm.L * (was[k * 3 + 2] - Rp[k * 3 + 2]);
+        if (this.lost > 3 && this.lost % 3 === 1) {
+          this.#relocalize(pyr, Rp, Rg);
+          if (this.lost > 6 && speed < 1.4 && (this.lost > 70 || this.deep && t - this.deep.t < 2.5)) {      // espera a IA dizer a distância; só chuta se demorar
+            const n = this.points.length, obs = []; this.#spawn(pyr, Rp, this.p, obs, 80);
+            if (obs.length < 14) this.points.length = n; else { this.lost = 0; this.good = 0; this.v.fill(0); this.bridged = (this.bridged || 0) + 1; this.#keyframe(obs, Rp, Rp, speed); }
+          }
+        }
+      } else if (this.lost > 14) { this.state = 'lost'; this.lostAt = t; }
       S.ms = now() - t0; return this.#result();
     }
-    this.lost = 0; this.good++;
+    this.lost = 0; this.good++; this.okT = t; this.#swing(t, sol);
     const a = 1 - Math.exp(-dt * 14);
     for (let k = 0; k < 3; k++) { const v = (sol.p[k] - this.p[k]) / dt; this.v[k] += (Math.max(-3, Math.min(3, v)) - this.v[k]) * a; }
     this.p.set(sol.p); this.R = sol.R;
     // O rumo do giroscópio deriva com o tempo; os pontos firmes da sala o corrigem devagar.
-    const g = dt * (speed < 1 ? .2 : .04), c = sol.D; this.corr = mul(expSO3(0, c[1] * g, 0), this.corr);      // a gravidade já segura a inclinação
+    const g = dt * (speed < 1 ? .2 : .04), c = sol.D; if (firm > 9 || obs.filter(o => o.ok && o.pt.mature).length > 9) this.corr = mul(expSO3(0, c[1] * g, 0), this.corr);      // a gravidade já segura a inclinação
     this.#calibrate(sol, omega, speed);
 
     const sigP = Math.sqrt(Math.max(1e-8, this.#posVar()));
@@ -430,6 +444,13 @@ export class Tracker {
     if (this.frame % 20 === 0) this.#prune();
     S.ms = now() - t0;
     return this.#result();
+  }
+  /** Quem gira segura o celular à frente do corpo: aprende essa distância para prever o caminho sem imagem. */
+  #swing(t, sol) {
+    const a = this.arm, z = [sol.R[2], sol.R[5], sol.R[8]];
+    if (a.t === undefined || t - a.t > 1) { a.t = t; a.p = Float64Array.from(sol.p); a.z = z; return; } if (t - a.t < .25) return;
+    let n = 0, d = 0; for (const k of [0, 2]) { const f = a.z[k] - z[k]; n += (sol.p[k] - a.p[k]) * f; d += f * f; }
+    a.n = a.n * .96 + n; a.d = a.d * .96 + d; a.L = Math.max(0, Math.min(.6, a.n / (a.d + .01))); a.t = t; a.p = Float64Array.from(sol.p); a.z = z;
   }
   #result() { return { state: this.state, lost: this.lost, p: this.p, R: this.R, corr: this.corr, kf: this.newKf }; }
   #posVar() { const H = this._H; if (!H) return 1e-6; return 3 / (H[0] + H[7] + H[14] + 1e-9); }
@@ -721,6 +742,7 @@ export class Tracker {
 
   /** Só o essencial do mapa, para reconhecer a sala em outro dia. */
   save() {
+    this.bridge = false; this.deep = null;
     const pts = this.points.filter(p => p.mature && !p.bad && p.kf > 1).sort((a, b) => b.obs - a.obs).slice(0, 1600), id = new Map(pts.map((p, i) => [p, i])), n = pts.length, G = REF * REF * LEVELS;
     const img = new Uint8Array(n * G), num = new Float64Array(n * 22), kn = [];
     pts.forEach((p, i) => { p.ref.d.forEach((d, l) => img.set(d, i * G + l * REF * REF)); num.set([...p.X, ...p.a, p.sx, p.floor ? 1 : 0, p.score, ...p.ref.R, p.ref.u, p.ref.v], i * 22); });
@@ -748,7 +770,83 @@ export class Tracker {
     for (const pt of this.points) if (pt.mature && pt.seen >= this.frame - 3 && this.project(pt.X, R, p, o)) out.push(o[0], o[1], 1 / o[2], Math.min(.5, pt.sx / o[2]));
     return Float32Array.from(out);
   }
+
+  /* ---- distâncias medidas de fora (IA de profundidade) ---- */
+  /**
+   * Com uma câmera só, a escala escorrega: cada ponto novo herda o erro dos vizinhos. No escaneamento a IA
+   * mede cada foto pelo chão e pela sala já montada; estas duas funções trazem essa medida de volta.
+   * probe: guarda os pontos vistos agora e devolve [u, v]…; measure: recebe 1/distância de cada um (0: não sei).
+   */
+  probe(tag) {
+    this.bridge = true;
+    const o = new Float64Array(3), pts = [], out = [];
+    for (const pt of this.points) if (!pt.bad && pt.seen >= this.frame - 1 && this.project(pt.X, this.R, this.p, o) && o[0] > 1 && o[1] > 1 && o[0] < this.w - 2 && o[1] < this.h - 2) { pts.push(pt); out.push(o[0], o[1]); }
+    (this.marks ??= new Map()).set(tag, this.frame); (this.shots ??= []).push({ tag, pts, frame: this.frame, R: Float64Array.from(this.R), p: Float64Array.from(this.p), kf: this.kfs.at(-1)?.id }); if (this.shots.length > 4) this.shots.shift();
+    return Float32Array.from(out);
+  }
+  measure(tag, rho, sure = 1, grid = null) {
+    const i = (this.shots ||= []).findIndex(s => s.tag === tag); if (i < 0 || this.state !== 'ok') return 0;
+    const s = this.shots[i], c = s.p, o = new Float64Array(3), all = []; this.shots.splice(0, i + 1);
+    s.pts.forEach((pt, j) => { if (pt.bad || !(rho[j] > 0) || !this.project(pt.X, s.R, c, o)) return; all.push([Math.log(1 / rho[j] / o[2]), pt, rho[j], (pt.mature ? 1 : .35) * (pt.floor ? 1.5 : 1)]); });
+    if (all.length < 8 && !(grid && this.lost)) return 0;
+    if (grid) this.deep = { ...grid, R: s.R, p: s.p, w: this.w, h: this.h, t: this.t };
+    if (all.length < 8) return 0;
+    // Quanto a vizinhança inteira escorregou: mediana com peso dos pontos firmes.
+    all.sort((a, b) => a[0] - b[0]); let sum = 0, acc = 0, m = 0; for (const a of all) sum += a[3]; for (const a of all) { acc += a[3]; if (acc >= sum / 2) { m = a[0]; break; } }
+    let near = 0; for (const a of all) if (Math.abs(a[0] - m) < .14) near += a[3];
+    if (near > sum * .45 && Math.abs(m) > .008) this.#stretch(s, Math.exp(Math.max(-.35, Math.min(.35, m)) * SCALE_GAIN * sure)); else if (near <= sum * .45) { this.deep = null; return 0; }
+    // Pontos ainda sem distância firme recebem a da IA, com o erro típico dela.
+    for (const [, pt, r] of all) {
+      if (pt.mature || pt.bad || !this.project(pt.X, s.R, c, o)) continue;
+      const k = r * o[2], want = pt.rho * k, v = (want * .1 / sure) ** 2, g = pt.var / (pt.var + v);
+      if (Math.abs(Math.log(k)) > .9) continue; pt.rho += g * (want - pt.rho); pt.var *= 1 - g; pt.ai = true; this.#place(pt);
+    }
+    return m;
+  }
+  /** Distância de um ponto novo segundo a última foto medida pela IA, ou null. */
+  #deepAt(p, r, z0) {
+    const D = this.deep; if (!D || this.t - D.t > 4 || D.w !== this.w) return null;
+    const o = this._o5 ??= new Float64Array(3), X = this._x5 ??= new Float64Array(3); let z = z0, s = .1;
+    for (let i = 0; i < 4; i++) {
+      for (let k = 0; k < 3; k++) X[k] = p[k] + r[k] * z;
+      if (!this.project(X, D.R, D.p, o)) return null;
+      const x = (o[0] + .5) / D.w * D.gw - .5, y = (o[1] + .5) / D.h * D.gh - .5; if (x < -.5 || y < -.5 || x > D.gw - .5 || y > D.gh - .5) return null;
+      const x0 = Math.max(0, Math.min(D.gw - 2, Math.floor(x))), y0 = Math.max(0, Math.min(D.gh - 2, Math.floor(y))), a = Math.min(1, Math.max(0, x - x0)), b = Math.min(1, Math.max(0, y - y0)), q = y0 * D.gw + x0;
+      const g = D.g, c0 = g[q], c1 = g[q + 1], c2 = g[q + D.gw], c3 = g[q + D.gw + 1], lo = Math.min(c0, c1, c2, c3); if (!(lo > 0)) return null;
+      s = Math.max(c0, c1, c2, c3) / lo > 1.3 ? .28 : .1; const d = 1 / ((c0 * (1 - a) + c1 * a) * (1 - b) + (c2 * (1 - a) + c3 * a) * b), n = z * d / o[2]; if (Math.abs(n - z) < .01 * z) { z = n; break; } z = Math.max(.2, Math.min(9, n));
+    }
+    return { z, s };
+  }
+  /**
+   * O escaneamento fechou a volta e corrigiu o caminho: o mapa do rastreador acompanha, trecho por trecho, para a
+   * câmera continuar encaixada na sala. fixes: [{ tag, from, p, t, yaw }] (posição antiga, nova, ln da escala, rumo).
+   */
+  reshape(fixes) {
+    const K = fixes.map(f => ({ ...f, at: this.marks?.get(f.tag) })).filter(f => f.at !== undefined).sort((a, b) => a.at - b.at); if (K.length < 2) return false;
+    const pick = at => { let j = K.findIndex(k => k.at >= at); if (j < 0) j = K.length; const A = K[Math.max(0, j - 1)], B = K[Math.min(K.length - 1, j)], s = A === B || B.at === A.at ? 0 : Math.max(0, Math.min(1, (at - A.at) / (B.at - A.at))); return { A, B, s, t: A.t + (B.t - A.t) * s, yaw: A.yaw + (B.yaw - A.yaw) * s }; };
+    const one = (F, X, k) => { const e = Math.exp(F.t), c = Math.cos(F.yaw), s = Math.sin(F.yaw), x = X[0] - F.from[0], y = X[1] - F.from[1], z = X[2] - F.from[2]; return [F.p[0] + e * (x * c + z * s), F.p[1] + e * y, F.p[2] + e * (z * c - x * s)][k]; };
+    const move = (m, X) => { const n = [0, 1, 2].map(k => one(m.A, X, k) * (1 - m.s) + one(m.B, X, k) * m.s); X[0] = n[0]; X[1] = n[1]; X[2] = n[2]; }, spin = (m, R) => mul(expSO3(0, m.yaw, 0), R);
+    for (const pt of this.points) {
+      const m = pick(pt.born), k = Math.exp(m.t), c = Math.cos(m.yaw), s = Math.sin(m.yaw), n = pt.n, x = n[0], z = n[2]; move(m, pt.a); n[0] = x * c + z * s; n[2] = z * c - x * s;
+      pt.rho /= k; pt.var /= k * k; pt.sx *= k; this.#place(pt); move(pick(pt.born), pt.ref.p); pt.ref.R = spin(m, pt.ref.R);
+    }
+    for (const f of this.kfs) { const m = pick(f.frame); move(m, f.p); f.R = spin(m, f.R); f.Rg = spin(m, f.Rg); }
+    const m = pick(this.frame); move(m, this.p); this.R = spin(m, this.R); this.corr = spin(m, this.corr); this.v.fill(0); this.deep = null; this.shots = []; return true;
+  }
+  /** Estica ou encolhe a vizinhança em torno da câmera daquela foto: na imagem, tudo continua no mesmo lugar. */
+  #stretch(s, k) {
+    const c = s.p, e = (v) => { for (let i = 0; i < 3; i++) v[i] = c[i] + (v[i] - c[i]) * k; }, stamp = this._grow = (this._grow || 0) + 1;
+    for (const pt of s.pts) pt.grow = stamp;
+    for (const pt of this.points) {
+      if (pt.grow !== stamp && pt.seen < s.frame - 8) continue; pt.grow = stamp; if (pt.floor) continue;
+      e(pt.X); e(pt.a); e(pt.ref.p); pt.rho /= k; pt.var /= k * k; pt.sx *= k;
+    }
+    for (const f of this.kfs) { let n = 0; for (const q of f.obs) if (q.pt.grow === stamp) n++; if (f !== this.kfs[0] && n > f.obs.length * .55) e(f.p); }
+    e(this.p); for (let i = 0; i < 3; i++) this.v[i] *= k;
+    for (const q of this.shots) if (q !== s) e(q.p); if (this.deep && this.deep.p !== s.p) e(this.deep.p);
+  }
 }
+const SCALE_GAIN = .7;
 
 /** Focos testados, em relação ao assumido. */
 const LENS = Array.from({ length: 25 }, (_, i) => .88 + i * .01);

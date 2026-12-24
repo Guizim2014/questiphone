@@ -30,6 +30,8 @@ self.onmessage = async ({ data }) => {
     return;
   }
 
+  if (data.type === 'hands') { try { await landmarker?.setOptions({ numHands: data.n }); } catch { /* segue com o número anterior */ } return; }
+
   if (data.type === 'frame') {
     const t0 = performance.now();
     try {

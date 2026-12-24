@@ -24,6 +24,8 @@ try { tunePinch(parseFloat(localStorage.getItem('hz.pinch'))); } catch { /* sem 
 const HOLD_MENU_S = 1.2;
 const PALM_MENU_S = .8;
 const LOST_GRACE_MS = 260;
+/** Mão contínua: rapidez da medida de velocidade, até quando prever (s), quanto prever, mola que alisa (s) e velocidade de mão parada. */
+export const FLOW = { vel: 18, far: .16, gain: .8, spring: .044, still: .1 };
 const REAL_PALM_M = .095;          // punho até a base do dedo médio
 
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -88,7 +90,7 @@ class HandEngine {
     this.mode = 'off';               // off | worker | main
     this.delegate = '';
     this.detailSize = 640;           // lado maior do quadro enviado ao detector
-    this.busy = false; this.lastFrame = -1; this.lastSent = 0; this.errors = 0;
+    this.busy = false; this.flying = 0; this.lastFrame = -1; this.lastSent = 0; this.errors = 0; this.maxHands = 2;
     this.stats = { hz: 0, ms: 0 };
     this._gen = 0;
     document.addEventListener('visibilitychange', () => { this.lastSent = performance.now(); });   // tempo em segundo plano não conta como travamento
@@ -100,7 +102,7 @@ class HandEngine {
     const model = this._model ??= await fetchModel(onProgress);
     if (gen !== this._gen) return;
     const options = {
-      runningMode: 'VIDEO', numHands: 2,
+      runningMode: 'VIDEO', numHands: this.maxHands,
       minHandDetectionConfidence: .5, minHandPresenceConfidence: .45, minTrackingConfidence: .45,
     };
     this._launch = { model, options };
@@ -148,11 +150,11 @@ class HandEngine {
       this.worker = w;
       w.onerror = e => fail(e.message || 'erro no worker');
       w.onmessage = ({ data }) => {
-        if (data.type === 'ready') { clearTimeout(timer); this.mode = 'worker'; this.delegate = data.delegate; this.busy = false; resolve(); }
+        if (data.type === 'ready') { clearTimeout(timer); this.mode = 'worker'; this.delegate = data.delegate; this.busy = false; this.flying = 0; this.#watch(); resolve(); }
         else if (data.type === 'failed') fail(data.message);
         else {
-          this.busy = false;
-          if (data.type === 'result') { this.errors = 0; this.#deliver(data.result, data.time, data.ms); }
+          this.flying = Math.max(0, this.flying - 1); this.busy = false;
+          if (data.type === 'result') { this.errors = 0; this.#deliver(data.result, data.time, data.ms); this.#next(); }
           else if (++this.errors > 20) { console.warn('[mãos]', data.message); this.start({ preferred: 'main' }); }
         }
       };
@@ -192,23 +194,32 @@ class HandEngine {
     if (this.mode === 'worker') this.#judge(ms);
   }
 
-  /** Chamado a cada quadro do loop; só envia quando há imagem nova e o detector está livre. */
+  /** Cada quadro novo da câmera segue na hora para o detector, sem esperar o próximo quadro da tela. */
+  #watch() {
+    const v = this.video; if (!v.requestVideoFrameCallback || this.watching) return; this.watching = true;
+    const step = () => { if (this.mode !== 'worker') { this.watching = false; return; } v.requestVideoFrameCallback(step); this.#next(); }; v.requestVideoFrameCallback(step);
+  }
+  #next() { if (this.gate?.() !== false) this.pump(performance.now()); }
+  /** Quantas mãos procurar. Com uma só, o detector não gasta tempo atrás da segunda e fica bem mais rápido. */
+  setHands(n) { if (this.maxHands === n) return; this.maxHands = n; if (this._launch) this._launch.options.numHands = n; if (this.worker) this.worker.postMessage({ type: 'hands', n }); else this.landmarker?.setOptions?.({ numHands: n }); }
+
+  /** Só envia quando há imagem nova e o detector está livre (ou quase: o quadro seguinte já fica à espera). */
   pump(now) {
     const v = this.video;
     // Detector preso há 8 s na GPU: troca para a CPU sem esperar mais.
-    if (this.busy && this.mode === 'worker' && this.delegate === 'GPU' && this.trial && now - this.lastSent > 8000) { this.busy = false; this.#swap('CPU', null, 'CPU'); return; }
+    if (this.flying && this.mode === 'worker' && this.delegate === 'GPU' && this.trial && now - this.lastSent > 8000) { this.busy = false; this.flying = 0; this.#swap('CPU', null, 'CPU'); return; }
     if (this.mode === 'off' || this.busy || v.readyState < 2 || !v.videoWidth || v.currentTime === this.lastFrame) return;
     // Na thread principal, a detecção divide tempo com a interface: espaça conforme o custo dela.
-    const gap = this.mode === 'worker' ? 24 : clamp(this.stats.ms * 2.4, 32, 90);
+    const gap = this.mode === 'worker' ? Math.max(14, this.flying ? this.stats.ms * .7 : 0) : clamp(this.stats.ms * 2.4, 32, 90);
     if (now - this.lastSent < gap) return;
-    this.lastFrame = v.currentTime; this.lastSent = now; this.busy = true;
+    this.lastFrame = v.currentTime; this.lastSent = now; this.flying++; this.busy = this.mode === 'main' || this.flying > 1;
 
     if (this.mode === 'main') {
       try {
         const r = this.landmarker.detectForVideo(v, now);
         this.#deliver(r, now, performance.now() - now);
       } catch (err) { if (++this.errors === 1) console.warn('[mãos]', err); }
-      this.busy = false;
+      this.busy = false; this.flying = 0;
       return;
     }
     const k = Math.min(1, this.detailSize / Math.max(v.videoWidth, v.videoHeight));
@@ -216,7 +227,7 @@ class HandEngine {
     createImageBitmap(v, { resizeWidth: Math.round(v.videoWidth * k), resizeHeight: Math.round(v.videoHeight * k), resizeQuality: 'low' })
       .catch(() => createImageBitmap(v))
       .then(bitmap => worker.postMessage({ type: 'frame', bitmap, time: now }, [bitmap]))
-      .catch(() => { this.busy = false; });
+      .catch(() => { this.busy = false; this.flying = Math.max(0, this.flying - 1); });
   }
 }
 
@@ -248,11 +259,12 @@ export class HandState {
     this.imageIn = new Float32Array(63); this.worldIn = new Float32Array(63);
     this.pts = new Float32Array(63);      // filtrado, em unidades da tela (maior lado = 1)
     this.world = new Float32Array(63);    // filtrado, em metros
-    this.shown = new Float32Array(63);    // interpolado a 60 fps entre detecções
+    this.shown = new Float32Array(63);    // o que se desenha: contínuo a cada quadro da tela, mesmo entre detecções
+    this.vel = new Float32Array(63); this.prev = new Float32Array(63); this.flow = new Float32Array(63);      // velocidade medida, leitura anterior e velocidade do desenho
     this.cam = new Float32Array(63);      // no espaço da câmera, em metros
-    this.fImage = new OneEuroBank(63, 1.3, 15);
-    this.fWorld = new OneEuroBank(63, 1.6, 9);
-    this.fCursor = new OneEuroBank(2, 1.0, 11);
+    this.fImage = new OneEuroBank(63, 1.4, 45);
+    this.fWorld = new OneEuroBank(63, 1.6, 11);
+    this.fCursor = new OneEuroBank(2, 1.0, 14);
     this.depth = .45; this.palm = .15;
     this.area = null;                     // onde a mão e o antebraço estão no vídeo, de 0 a 1
 
@@ -283,7 +295,12 @@ export class HandState {
     if (appeared) { this.fImage.reset(); this.fWorld.reset(); this.fCursor.reset(); this.hist.length = 0; this.lock = null; this.dirAvg = null; this._pinchVotes = 0; this.ratio = 1; this.fall = 0; this._gt = undefined; }
     this.fImage.filter(this.imageIn, t / 1000, this.pts);
     this.fWorld.filter(this.worldIn, t / 1000, this.world);
-    if (appeared) { this.shown.set(this.pts); this.offset.x = this.offset.y = 0; }
+    if (appeared) { this.shown.set(this.pts); this.vel.fill(0); this.flow.fill(0); this.offset.x = this.offset.y = 0; }
+    else {
+      const step = clamp((t - this.lastSeen) / 1000, .008, .2), k = 1 - Math.exp(-step * FLOW.vel);
+      for (let i = 0; i < 63; i++) this.vel[i] += ((this.imageIn[i] - this.prev[i]) / step - this.vel[i]) * k;
+    }
+    this.prev.set(this.imageIn);
     this.visible = true; this.lastSeen = t;
     this.#gestures(t);
     if (appeared) this.events.push('appear');
@@ -388,8 +405,15 @@ export class HandState {
     this.alpha += ((this.visible ? 1 : 0) - this.alpha) * (1 - Math.exp(-dt * (this.visible ? 16 : 10)));
     if (!this.visible) { if (this.alpha < .01) this.alpha = 0; return; }
 
-    const s = this.shown, k = 1 - Math.exp(-dt * 30), U = Math.max(view.W, view.H);
-    for (let i = 0; i < 63; i++) s[i] += (this.pts[i] - s[i]) * k;
+    // A detecção chega atrasada e em saltos. Leva cada ponto até onde ele já deve estar agora, pela velocidade,
+    // e segue esse alvo com uma mola sem oscilação: o movimento sai contínuo e colado na mão de verdade.
+    const s = this.shown, v = this.flow, U = Math.max(view.W, view.H), age = clamp((now - this.lastSeen) / 1000, 0, .3), lead = (age < FLOW.far ? age : Math.max(0, FLOW.far * 2 - age)) * FLOW.gain + FLOW.spring;
+    const w = 2 / FLOW.spring, x = w * dt, ease = 1 / (1 + x + .48 * x * x + .235 * x * x * x);
+    for (let i = 0; i < 63; i++) {
+      // Parada, a mão não é prevista (seria só ruído); em movimento, desconta também o atraso do filtro.
+      const u = this.vel[i], sure = u * u / (u * u + FLOW.still * FLOW.still), late = Math.min(.05, 1 / (TAU * (this.fImage.minCutoff + this.fImage.beta * Math.abs(this.fImage.dx[i]))));
+      const goal = this.pts[i] + u * sure * (lead + late), off = s[i] - goal, tmp = (v[i] + w * off) * dt; v[i] = (v[i] - w * tmp) * ease; s[i] = goal + (off + tmp) * ease;
+    }
 
     // Profundidade pela perspectiva: palma maior na imagem = mão mais perto.
     const d = clamp(REAL_PALM_M * view.f / (this.palm * U), .16, .95);
@@ -457,7 +481,7 @@ export class HandTracker {
     this.view = { W: 1, H: 1, f: 1 };
     this.video = video;
     this.enabled = true;
-    this.engine = new HandEngine(video, (r, t) => this.ingest(r, t));
+    this.engine = new HandEngine(video, (r, t) => this.ingest(r, t)); this.engine.gate = () => this.enabled && !this.locked;
     this.pairEvents = [];
     this._tap = { inside: false, last: 0 };
     this.everSeen = false;
@@ -550,8 +574,18 @@ const BONES = [
   [9, 10, .0104, .0091], [10, 11, .0091, .0081], [11, 12, .0081, .0071],
   [13, 14, .0099, .0086], [14, 15, .0086, .0077], [15, 16, .0077, .0067],
   [17, 18, .0091, .0077], [18, 19, .0077, .0068], [19, 20, .0068, .0060],
+  [21, 22, .0088, .0088], [22, 23, .0088, .0084], [23, 24, .0084, .0076], [25, 5, .0112, .0112],          // pele entre os dedos e do polegar
 ];
-const FADE = [.05, .3, .6, .8, 1, .62, .78, .9, 1, .62, .78, .9, .96, .6, .76, .88, .94, .56, .74, .86, .92];
+/** Pontos extras, no meio de dois ossos: [a, b, fração]. */
+const EXTRA = [[5, 6, .26], [9, 10, .26], [13, 14, .26], [17, 18, .24], [1, 2, .6]];
+const FADE = [.05, .3, .6, .8, 1, .62, .78, .9, 1, .62, .78, .9, .96, .6, .76, .88, .94, .56, .74, .86, .92]; for (const [a, b, k] of EXTRA) FADE.push(FADE[a] + (FADE[b] - FADE[a]) * k);
+
+/** Placas entre os ossos: sem elas sobram frestas na palma e na base dos dedos. */
+const SKIN = [[0, 1, 5], [0, 5, 9], [0, 9, 13], [0, 13, 17], [1, 25, 5], [5, 9, 22], [5, 22, 21], [9, 13, 23], [9, 23, 22], [13, 17, 24], [13, 24, 23]];
+const GIRTH = [.0135, .0125, .0113, .0098, .0082, .0116, .0095, .008, .007, .0117, .0096, .0081, .0071, .0111, .0091, .0077, .0067, .0107, .0082, .0068, .006, .0086, .0086, .0082, .0074, .0112];
+const SKIN_VERT = /* glsl */`
+  attribute vec3 aN; attribute float aFade; uniform float uInflate; varying vec3 vN, vPos; varying float vF, vT;
+  void main() { vT = .3; vN = aN; vF = aFade; vPos = position + aN * uInflate; gl_Position = projectionMatrix * vec4(vPos, 1.); }`;
 
 const CAPSULE_VERT = /* glsl */`
   attribute float aT;
@@ -684,6 +718,11 @@ export class HandRenderer {
     geo.setAttribute('iP', new THREE.InstancedBufferAttribute(P, 4));
     geo.instanceCount = n;
 
+    // Pele: duas faces por placa, uma de cada lado, na espessura dos ossos vizinhos.
+    const skin = new THREE.BufferGeometry(), nv = SKIN.length * 6, sp = new THREE.BufferAttribute(new Float32Array(nv * 3), 3).setUsage(THREE.DynamicDrawUsage), sn = new THREE.BufferAttribute(new Float32Array(nv * 3), 3).setUsage(THREE.DynamicDrawUsage), sf = new Float32Array(nv);
+    SKIN.forEach((t, i) => t.forEach((a, j) => { sf[i * 6 + j] = sf[i * 6 + 3 + j] = FADE[a]; }));
+    skin.setAttribute('position', sp); skin.setAttribute('aN', sn); skin.setAttribute('aFade', new THREE.BufferAttribute(sf, 1));
+
     const group = new THREE.Group(), uAlpha = { value: 0 }, uPinch = { value: 0 };
     const add = (inflate, frag, opts, ro) => {
       const m = new THREE.ShaderMaterial({
@@ -691,9 +730,8 @@ export class HandRenderer {
         fragmentShader: `varying vec3 vN, vPos; varying float vF, vT; uniform float uAlpha, uPinch, uTime; uniform int uStyle; uniform vec3 uLine, uLine2, uGlow; ${frag.includes('void main') ? frag : `void main(){ ${frag} }`}`,
         transparent: true, ...opts,
       });
-      const mesh = new THREE.Mesh(geo, m);
-      mesh.frustumCulled = false; mesh.renderOrder = ro * 2 + order;
-      group.add(mesh);
+      const mesh = new THREE.Mesh(geo, m), sm = m.clone(); sm.uniforms = m.uniforms; sm.vertexShader = SKIN_VERT; sm.side = THREE.DoubleSide; const flat = new THREE.Mesh(skin, sm);
+      for (const x of [mesh, flat]) { x.frustumCulled = false; x.renderOrder = ro * 2 + order; group.add(x); }
     };
     const S = THREE;
     // 1) silhueta no stencil e na profundidade  2) corpo translúcido  3) contorno e dois halos,
@@ -759,7 +797,7 @@ export class HandRenderer {
     cursor.frustumCulled = false; cursor.renderOrder = 14; group.add(cursor);
 
     this.scene.add(group);
-    return { group, A, B, uAlpha, uPinch, tips, ray, rayPos, cursor };
+    return { group, A, B, sp, sn, uAlpha, uPinch, tips, ray, rayPos, cursor };
   }
 
   resize(W, H, dpr, vFovDeg) {
@@ -787,15 +825,30 @@ export class HandRenderer {
     this.renderer.render(this.scene, this.camera);
   }
 
+  /** Estica as placas de pele entre os ossos. Normais somadas por ponto, para a palma sair lisa e não facetada. */
+  #skin(m, c) {
+    const P = m.sp.array, N = m.sn.array, n = SKIN.length, sum = (this._sk ??= new Float32Array(FADE.length * 3)).fill(0);
+    for (let i = 0; i < n; i++) {
+      const [i0, i1, i2] = SKIN[i], a = i0 * 3, b = i1 * 3, d = i2 * 3, ax = c[b] - c[a], ay = c[b + 1] - c[a + 1], az = c[b + 2] - c[a + 2], bx = c[d] - c[a], by = c[d + 1] - c[a + 1], bz = c[d + 2] - c[a + 2]; let nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
+      if (nx * c[a] + ny * c[a + 1] + nz * c[a + 2] > 0) { nx = -nx; ny = -ny; nz = -nz; }                       // sempre a face que olha para a câmera
+      for (const k of [a, b, d]) { sum[k] += nx; sum[k + 1] += ny; sum[k + 2] += nz; }
+    }
+    for (let i = 0; i < n; i++) for (let j = 0; j < 3; j++) {
+      const k = SKIN[i][j], o = k * 3, l = Math.hypot(sum[o], sum[o + 1], sum[o + 2]) || 1, r = GIRTH[k];
+      for (let x = 0; x < 3; x++) { const u = sum[o + x] / l, f = i * 18 + j * 3 + x; N[f] = u; N[f + 9] = -u; P[f] = c[o + x] + u * r; P[f + 9] = c[o + x] - u * r; }
+    }
+    m.sp.needsUpdate = m.sn.needsUpdate = true;
+  }
+
   #pose(m, h, view, pointerEnabled) {
     m.group.visible = h.alpha > .01;
     if (!m.group.visible) return;
-    const c = h.cam;
+    const c = this._c ??= new Float32Array(FADE.length * 3); c.set(h.cam); EXTRA.forEach(([a, b, k], i) => { for (let x = 0; x < 3; x++) c[63 + i * 3 + x] = c[a * 3 + x] + (c[b * 3 + x] - c[a * 3 + x]) * k; });
     BONES.forEach(([a, b], i) => {
       m.A.array.set(c.subarray(a * 3, a * 3 + 3), i * 3);
       m.B.array.set(c.subarray(b * 3, b * 3 + 3), i * 3);
     });
-    m.A.needsUpdate = m.B.needsUpdate = true;
+    m.A.needsUpdate = m.B.needsUpdate = true; this.#skin(m, c);
     m.uAlpha.value = h.alpha; m.uPinch.value += (h.strength - m.uPinch.value) * .45;
 
     [4, 8].forEach((id, i) => {

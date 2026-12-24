@@ -608,11 +608,11 @@ class Questub {
     this.tNow = h('span', { text: '0:00' }); this.tEnd = h('span', { text: '0:00' });
     this.seek = slider({ label: 'Progresso', max: 1, onInput: v => { this.tNow.textContent = fmtTime(v); }, onChange: v => { this.yt?.seekTo?.(v, true); this.seekTo = v; this.seekHold = performance.now() + 1100; } });
     this.playBtn = iconButton('play', 'Reproduzir ou pausar', () => this.toggle(), 'icon-btn play');
-    this.likeBtn = iconButton('heart', 'Salvar nos favoritos', () => this.#like());
+    this.likeBtn = iconButton('heart', 'Salvar nos favoritos', () => this.#like(), 'icon-btn fav');
     this.volBtn = iconButton('audio', 'Volume', () => this.#pop('vol'));
     this.rateBtn = h('button', { class: 'icon-btn txt', text: '1x', 'aria-label': 'Velocidade', on: { click: () => this.#pop('rate') } });
     this.qualBtn = h('button', { class: 'icon-btn txt', text: 'Auto', 'aria-label': 'Qualidade', on: { click: () => this.#pop('quality') } });
-    this.curveBtn = iconButton('curve', 'Curvatura da tela', () => this.#pop('curve'));
+    this.curveBtn = iconButton('curve', 'Curvatura da tela', () => this.#pop('curve'), 'icon-btn win-only');
     this.cineBtn = iconButton('cinema', 'Modo cinema', () => this.sys.setTheater(this.win.theater ? null : this.win));
     this.miniPlay = iconButton('play', 'Reproduzir ou pausar', () => this.toggle()); this.miniTitle = h('b');
     this.info = h('div', { class: 'qt-info' }, iconButton('back', 'Voltar para a lista', () => this.back()), h('div', {}, this.title, this.sub), this.follow);
@@ -621,7 +621,7 @@ class Questub {
       h('div', { class: 'qt-ctl' },
         h('div', {}, iconButton('back10', 'Voltar 10 segundos', () => this.#skip(-10)), this.playBtn, iconButton('fwd10', 'Avançar 10 segundos', () => this.#skip(10))),
         h('div', {}, this.volBtn, this.rateBtn, this.qualBtn, this.curveBtn, this.likeBtn, iconButton('mini', 'Miniatura', () => this.mini(true), 'icon-btn win-only'),
-          iconButton('fill', 'Preencher a tela', () => this.sys.cinema.toggleFill(), 'icon-btn cine-only'), iconButton('lock', 'Bloquear as mãos de novo', () => this.sys.cinema.lock(), 'icon-btn cine-only'), this.cineBtn)));
+          iconButton('minus', 'Diminuir a tela', () => this.sys.cinema.resize(1 / 1.2), 'icon-btn cine-only'), iconButton('plus', 'Aumentar a tela', () => this.sys.cinema.resize(1.2), 'icon-btn cine-only'), iconButton('lock', 'Bloquear as mãos de novo', () => this.sys.cinema.lock(), 'icon-btn cine-only'), this.cineBtn)));
     return this.playerEl = h('div', { class: 'qt-player' }, this.screen, this.info, this.bar,
       h('div', { class: 'qt-minibar' }, this.miniPlay, this.miniTitle, iconButton('expand', 'Voltar ao tamanho normal', () => this.mini(false)), iconButton('close', 'Fechar o vídeo', () => this.win.close())));
   }
