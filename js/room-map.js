@@ -236,15 +236,28 @@ export class RoomMap {
     return { ...cam, R, p, k };
   }
   #clear() { this.d.fill(1); this.w.fill(0); this.band.fill(0); this.frames = 0; this.box = null; this.eyes = []; }
+  /**
+   * Hora de fechar a volta? Sim, quando as fotos novas voltam a mostrar o que já apareceu bem antes: é o único
+   * momento em que dá para saber quanto a posição escorregou no caminho.
+   */
+  get looped() {
+    const S = this.shots, n = S.length, j = n - 1; if (n < 12 || this.seenShot === S[j]) return false; this.seenShot = S[j]; this.since = (this.since ?? 0) + 1;
+    const B = S[j].cam; let old = 0; for (let i = 0; i < j - 9; i++) { const A = S[i].cam, d = A.R[2] * B.R[2] + A.R[5] * B.R[5] + A.R[8] * B.R[8]; if (d > .86) old++; }
+    this.met = old ? (this.met || 0) + 1 : Math.max(0, (this.met || 0) - 1);
+    if (this.met < 3 || this.since < (this.closed ? 12 : 0)) return false; this.met = 0; this.since = 0; this.closed = true; return true;
+  }
+  /** Escala e posição de todas as fotos, ajustadas de uma vez; a malha é refeita se algo tinha escorregado. */
+  *close(rounds = 14) {
+    const { shots } = this, age = this.tick; this.fixes = null; if (shots.length < 8) return;
+    const G = settle(shots, { rounds }), slip = G ? Math.max(...G.fix.map(c => Math.max(Math.hypot(c.p[0] - c.from[0], c.p[1] - c.from[1], c.p[2] - c.from[2]), Math.abs(c.t) * 1.5, Math.abs(c.yaw) * 2))) : 0; this.slip = slip; this.rms = G?.rms;
+    if (!G || G.rms >= .06 || slip <= SLIP_MIN) return;
+    this.fixes = G.fix.map((c, i) => ({ tag: shots[i].tag, ...c })); shots.forEach((S, i) => apply(S, G.fix[i])); let done = 0;
+    this.#clear(); for (const S of shots) { this.integrate(RoomMap.toDepth(unpack(S.raw), S.W, S.H, 1, 0), S.W, S.H, S.cam, S.trust); yield ++done / shots.length; } this.tick = age + 1;
+  }
   /** Passos da segunda passada, um por foto, para mostrar o progresso. yield devolve de 0 a 1. */
   *polish() {
-    const { shots, Q } = this; if (shots.length < 4) return; const age = this.tick, total = (Q.passes * 2 + 1) * shots.length; let done = 0; this.fixes = null;
-    // Antes de tudo, fecha a volta: escala e posição de todas as fotos, de uma vez.
-    const G = settle(shots), slip = G ? Math.max(...G.fix.map(c => Math.max(Math.hypot(c.p[0] - c.from[0], c.p[1] - c.from[1], c.p[2] - c.from[2]), Math.abs(c.t) * 1.5))) : 0; this.slip = slip;
-    if (G && G.rms < .06 && slip > SLIP_MIN) {
-      this.fixes = G.fix.map((c, i) => ({ tag: shots[i].tag, ...c })); shots.forEach((S, i) => apply(S, G.fix[i]));
-      this.#clear(); for (const S of shots) { this.integrate(RoomMap.toDepth(unpack(S.raw), S.W, S.H, 1, 0), S.W, S.H, S.cam, S.trust); yield ++done / total; }
-    } else done += shots.length;
+    const { shots, Q } = this; if (shots.length < 4) return; const age = this.tick, total = (Q.passes * 2 + 1) * shots.length; let done = 0;
+    for (const k of this.close()) yield k * shots.length / total; done = shots.length;       // antes de tudo, fecha a volta
     for (let pass = 0; pass < Q.passes; pass++) {
       const m = this.mesh(.2); if (!m) return; this.planes(m); const planes = { walls: this.walls, ceilingY: this.ceilingY };
       for (const S of shots) {

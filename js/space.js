@@ -30,7 +30,7 @@ export class RoomSpace {
     this.anchored = false;                   // o mundo está preso à sala: recentrar não pode girá-lo
     this.p = new THREE.Vector3(); this.v = new THREE.Vector3(); this.poseT = 0; this.fixT = 0;
     this.yawFix = 0; this.lag = memo.get('hz.lag', 0); this.busy = false; this.shown = 0; this.seq = 0;
-    this.info = { ms: 0, hz: 0, inliers: 0, tried: 0, firm: 0, lens: 0 };
+    this.info = { ms: 0, hz: 0, inliers: 0, tried: 0, firm: 0, lens: null };
     this.room = null; this.volume = null; this.stored = null; this.wait = [];
     this.group = new THREE.Group(); sys.scene.add(this.group);
     this._q = new THREE.Quaternion(); this._a = new THREE.Quaternion(); this._b = new THREE.Quaternion(); this._v = new THREE.Vector3(); this._m = new THREE.Matrix4();
@@ -94,7 +94,7 @@ export class RoomSpace {
   #frame(now, md) {
     const { sys } = this, { gyro } = sys;
     // Quando a luz deste quadro entrou na câmera. Sem essa informação, um atraso típico; o resto é aprendido.
-    const cap = md?.captureTime && now - md.captureTime > 0 && now - md.captureTime < 400 ? md.captureTime : now - 45;
+    const cap = md?.captureTime && now - md.captureTime > 0 && now - md.captureTime < 400 ? md.captureTime : this.#clock(now, md) - 45;
     this.shown = cap;
     if (sys.state.mode === 'mr') gyro.sync = cap - this.lag * 1000;
     if (this.busy) { if (now - this.sent > 4000) this.busy = false; else return; }
@@ -116,6 +116,15 @@ export class RoomSpace {
     // Quadro direto da câmera, se o navegador der; senão, uma cópia reduzida.
     if (!this.noFrame && typeof VideoFrame !== 'undefined') { try { msg.frame = new VideoFrame(v, { timestamp: Math.round(cap * 1000) }); to.postMessage(msg, [msg.frame]); return; } catch { this.noFrame = true; msg.frame = undefined; } }
     this.#grab(v, w, h).then(bitmap => { msg.bitmap = bitmap; to.postMessage(msg, [bitmap]); }).catch(() => { this.busy = false; });
+  }
+  /**
+   * Sem a hora da captura, vale o relógio do próprio vídeo: ele não atrasa quando a página engasga. A menor diferença
+   * entre os dois relógios é a de um quadro que chegou sem espera; ela sobe bem devagar, para acompanhar a deriva.
+   */
+  #clock(now, md) {
+    const m = (md?.mediaTime || 0) * 1000, C = this.clock ??= { m: -1, o: 0 }; if (!m) return now;
+    const o = now - m; if (C.m < 0 || m < C.m || o - C.o > 1500) C.o = o; else C.o = Math.min(o, C.o + (m - C.m) * .002);
+    C.m = m; return m + C.o;
   }
   #grab(v, w, h) { return createImageBitmap(v, { resizeWidth: w, resizeHeight: h, resizeQuality: 'medium' }).catch(() => createImageBitmap(v)); }
   #gray(v, w, h) {

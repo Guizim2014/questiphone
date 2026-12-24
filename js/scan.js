@@ -72,7 +72,7 @@ export class RoomScan {
       this.tick = (dt, now) => this.#update(dt, now); sys.updaters.add(this.tick);
       this.#depth();
     }
-    Object.assign(this, { stage: 'floor', t: 0, cover: new Float32Array(SECT * BANDS.length), pct: 0, steps: 0, missed: 0, waiting: false, viewR: null, yaw0: null, dir: 0, viewP: new THREE.Vector3(1e3, 0, 0), path: 0, lastP: null, box: null, found: {}, latest: null, born: new Map(), hintT: 0, moved: 0, slowT: 0, firm: 0, spot: null, polish: null });
+    Object.assign(this, { stage: 'floor', t: 0, cover: new Float32Array(SECT * BANDS.length), pct: 0, steps: 0, missed: 0, waiting: false, viewR: null, yaw0: null, dir: 0, viewP: new THREE.Vector3(1e3, 0, 0), path: 0, lastP: null, box: null, found: {}, latest: null, born: new Map(), hintT: 0, moved: 0, slowT: 0, firm: 0, spot: null, polish: null, closing: false, lensK: 0, lensDone: false });
     this.mesh.visible = false; this.points.visible = true; this.mesh.material.uniforms.uFade.value = 1; this.#chips(null); this.done.hidden = true; this.skip.hidden = true; this.guide.hidden = false;
     space.acquire('scan', { fresh: true }); space.cloudOn = true; space.oncloud = c => this.#cloud(c);
     space.worker?.postMessage({ type: 'floor', on: true });
@@ -105,6 +105,7 @@ export class RoomScan {
       else if (m.type === 'ready') { this.size = m.size; memo.del('hz.depth.try'); this.ready = true; this.ep = m.ep; memo.set('hz.depth', m.ep === 'webgpu' ? 'GPU' : 'CPU'); }
       else if (m.type === 'failed') this.#broken(m.message);
       else if (m.type === 'step') this.#step(m);
+      else if (m.type === 'closing') { this.closing = m.on; if (m.fixes) { this.sys.space.warp(m.fixes); this.sys.sound.play('snap'); } }
       else if (m.type === 'mesh') this.#mesh(m);
       else if (m.type === 'room') { if (m.fixes && m.room) this.sys.space.warp(m.fixes); this.#room(m.room); }
     };
@@ -114,7 +115,7 @@ export class RoomScan {
     console.warn('[escaneamento]', msg); memo.del('hz.depth.try'); this.sys.toast('Escaneamento indisponível', navigator.onLine ? 'Não foi possível preparar a IA de profundidade neste aparelho.' : 'Conecte à internet para baixar a IA na primeira vez.', 'warn', { ms: 8000 }); this.cancel();
   }
   #shoot(now) {
-    const { space, camera } = this.sys; if (!this.ready || this.waiting || !space.tracking) return;
+    const { space, camera } = this.sys; if (!this.ready || this.waiting || this.closing || !space.tracking) return;
     // Só vale a pena uma foto nova se a vista mudou.
     const ang = this.viewR ? this.viewR.angleTo(camera.quaternion) : 9, dist = this.viewP.distanceTo(camera.position), pace = PACE[this.mode];
     if (ang < pace.ang * D2R && dist < pace.step && now - this.shotT < 2600) return;
@@ -244,6 +245,7 @@ export class RoomScan {
     const { space, gyro } = this.sys; if (space.omega > 1.05) this.slowT = this.t + 1; this.done.hidden = !(this.steps >= 5 && this.pct > .3 && this.latest);
     if (space.state === 'lost' || space.state === 'search') return this.#say('Perdi a posição', 'Volte a câmera para um lugar que já apareceu');
     if (!this.ready) return this.#say('Olhe em volta devagar', 'A sala começa a aparecer assim que a IA estiver pronta');
+    if (this.closing) return this.#say('Encaixando a volta', 'Segure firme um instante');
     if (this.t < this.slowT) return this.#say('Mais devagar', 'Movimentos rápidos borram a imagem');
     if (this.missed > 3) return this.#say('Afaste-se um pouco', 'Mostre também o chão ou a quina entre a parede e o chão');
     if (I.tried > 20 && I.inliers < 16) return this.#say('Pouco detalhe aqui', 'Acenda a luz ou mostre um móvel junto');
@@ -266,10 +268,11 @@ export class RoomScan {
   }
   /** A primeira sala também mede a lente deste iPhone, que muda de modelo para modelo. */
   #lens(I) {
-    if (!I.lens || memo.get('hz.lens')) return; const e = I.lens * 1.01; memo.set('hz.lens', e.toFixed(3));
-    if (Math.abs(e - 1) < .025) return;
-    const fov = 2 * Math.atan(Math.tan(this.sys.settings.cameraFov * D2R / 2) / e) / D2R; this.sys.set('cameraFov', Math.round(clamp(fov, 50, 85) * 10) / 10);
-    this.sys.toast('Câmera calibrada', 'Medi a lente do seu iPhone. Vamos recomeçar com a medida certa.', 'camera', { ms: 6000 }); this.start();
+    const L = I.lens; if (!L || L.edge && L.n < 20) return; const known = !!memo.get('hz.lens2'), was = this.lensK; this.lensK = L.k;
+    if (L.n < (known ? 26 : 13) || !was || Math.abs(was - L.k) > .008 || this.lensDone) return; const e = L.k; this.lensDone = true; memo.set('hz.lens2', e.toFixed(3));
+    if (Math.abs(e - 1) < (known ? .03 : .012)) return;
+    const fov = 2 * Math.atan(Math.tan(this.sys.settings.cameraFov * D2R / 2) / e) / D2R; this.sys.set('cameraFov', Math.round(clamp(fov, 45, 95) * 10) / 10);
+    this.sys.toast('Câmera calibrada', 'Medi a lente do seu iPhone: é isso que segura a sala no lugar quando você vira. Vamos recomeçar com a medida certa.', 'camera', { ms: 6000 }); this.start();
   }
 
   /* ---- resultado ---- */

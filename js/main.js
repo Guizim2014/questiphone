@@ -18,9 +18,10 @@ import { RoomSpace } from './space.js';
 import { createApps } from './apps.js';
 import { Tour, TOUR_VERSION } from './tour.js';
 import { Cinema } from './cinema.js';
+import { applySkin } from './skins.js';
 
 /** Apps que não encolhem o vídeo do Questub: ele mesmo, os que abrem por cima e os jogos, que o pausam. */
-const STAYS = new Set(['questub', 'settings', 'library', 'worlds', 'mode', 'voice', 'arena', 'saber', 'hoops', 'scan']);
+const STAYS = new Set(['questub', 'settings', 'library', 'worlds', 'themes', 'store', 'mode', 'voice', 'arena', 'saber', 'hoops', 'scan', 'ninja', 'invasion', 'boxing', 'bowling', 'darts', 'golf', 'drums', 'piano', 'clay', 'blocks', 'planets', 'aquarium', 'breathe', 'measure']);
 
 const $ = id => document.getElementById(id);
 const DEG = Math.PI / 180;
@@ -32,10 +33,10 @@ const CAMERA_FOV = 64;
 const DEFAULTS = {
   mode: 'mr', theme: 'sunset', volume: .8, ptBright: 1, smoothing: .5, cameraFov: CAMERA_FOV,
   eyeHeight: 1.6, hands: true, engine: 'auto', detail: 640, quality: 'auto', autoHide: true, dwell: false, tour: 0,
-  world: 'home', handStyle: 'quest', sparks: true, ambience: .5,
+  world: 'home', handStyle: 'quest', sparks: true, ambience: .5, rain: .85, sway: .6, skin: 'meianoite',
 };
 /** Cores do anel do portal que leva a cada lugar. */
-const GATE = { mr: [[.35, .75, 1], [.8, .95, 1]], home: [[1, .55, .15], [1, .85, .45]], space: [[.55, .3, 1], [.35, .7, 1]], sea: [[.1, .85, .8], [.4, 1, .75]], city: [[1, .25, .7], [.3, .75, 1]], snow: [[.6, .9, 1], [.35, 1, .7]] };
+const GATE = { mr: [[.35, .75, 1], [.8, .95, 1]], home: [[1, .55, .15], [1, .85, .45]], space: [[.55, .3, 1], [.35, .7, 1]], sea: [[.1, .85, .8], [.4, 1, .75]], city: [[1, .25, .7], [.3, .75, 1]], snow: [[.6, .9, 1], [.35, 1, .7]], bed: [[1, .62, .28], [.45, .7, .95]] };
 const PORTAL_S = .9;
 
 /* ================================================================== ambiente */
@@ -274,11 +275,8 @@ class Dock {
     this.icons = {};
     const status = h('button', { class: 'dock-status', 'aria-label': 'Configurações rápidas', on: { click: () => sys.launch('settings') } },
       this.clock, h('span', {}, this.net, this.battIcon, this.batt));
-    const center = h('div', { class: 'dock-seg c' }, sys.apps.dock.map(a => {
-      const b = h('button', { class: `app-ic ${a.color}`, html: icon(a.icon), 'aria-label': a.title, on: { click: () => (a.action ? a.action() : sys.launch(a.id)) } });
-      b.append(h('span', { class: 'tip', text: a.title }));
-      return this.icons[a.id] = b;
-    }));
+    this.center = h('div', { class: 'dock-seg c' }); this.fill();
+    const { center } = this;
     this.el = h('nav', { class: 'dock', 'aria-label': 'Menu universal' },
       h('div', { class: 'dock-seg l' }, status),
       center,
@@ -289,6 +287,20 @@ class Dock {
     addEventListener('online', () => this.tick()); addEventListener('offline', () => this.tick());
   }
   get isOpen() { return this.panel.shown; }
+  /** Monta os ícones do meio: os fixos e os apps usados por último. */
+  fill() {
+    const { sys } = this, extra = ['voice'].reduce((o, k) => (this.icons[k] ? { ...o, [k]: this.icons[k] } : o), {}); this.icons = extra;
+    this.center.replaceChildren(...sys.apps.dock().map((a, i) => {
+      const b = h('button', { class: `app-ic ${a.color}`, style: { '--i': i }, html: icon(a.icon), 'aria-label': a.title, on: { click: () => (a.action ? a.action() : sys.launch(a.id)) } });
+      b.append(h('span', { class: 'tip', text: a.title })); return this.icons[a.id] = b;
+    }));
+  }
+  /** Os ícones crescem conforme a mira passa perto, como uma lente. */
+  lens(dt) {
+    this.panel.update(dt); if (!this.isOpen || (this.lensN = (this.lensN || 0) + 1) % 2) return;
+    const P = Object.values(this.sys.interaction.ptr).filter(p => p.hand?.visible); if (!P.length && !this.lensOn) return;
+    let near = false; for (const b of this.center.children) { let k = 0; if (P.length) { const r = b.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2; for (const p of P) k = Math.max(k, 1 - Math.hypot(p.x - x, (p.y - y) * 1.2) / (r.width * 2.3)); } k = Math.max(0, k); if (k) near = true; const v = (1 + .16 * k * k).toFixed(2); if (b._k !== v) { b._k = v; b.style.scale = v; } } this.lensOn = near;
+  }
 
   async #battery() {
     // O Safari não expõe a bateria. Sem dado real, o sistema mostra só o ícone, sem número inventado.
@@ -305,6 +317,7 @@ class Dock {
     this.net.innerHTML = icon(navigator.onLine ? 'wifi' : 'nowifi');
   }
   refresh() {
+    if (!this.icons.mode) return;
     for (const [id, el] of Object.entries(this.icons)) el.classList.toggle('running', !!this.sys.wm.get(id) || (id === 'library' && this.sys.wm.list.some(w => !this.icons[w.id])));
     const mr = this.sys.state.mode === 'mr', m = this.icons.mode;
     m.innerHTML = icon(mr ? 'vr' : 'eye'); m.append(h('span', { class: 'tip', text: mr ? 'Sala virtual' : 'Passthrough' }));
@@ -346,7 +359,7 @@ class HorizonSystem {
     this.camera.position.set(0, this.settings.eyeHeight, 0);
     this.scene.add(this.camera);
 
-    this.renderer = new THREE.WebGLRenderer({ canvas: this.worldCanvas, alpha: true, antialias: true, powerPreference: 'high-performance' });
+    this.renderer = new THREE.WebGLRenderer({ canvas: this.worldCanvas, alpha: true, antialias: true, stencil: true, powerPreference: 'high-performance' });
     this.renderer.setClearColor(0, 0);
     this.worldCanvas.addEventListener('webglcontextlost', e => { e.preventDefault(); this.toast('O gráfico foi interrompido', 'Recarregue a página se a imagem não voltar.', 'warn'); });
     this.stage = new Stage($('spatial'));
@@ -382,8 +395,9 @@ class HorizonSystem {
     this.level = 2; this.perf = { acc: 0, n: 0, bad: 0, good: 0, capped: 0 };
     this.#viewport(); this.view.f = this.#focalGoal(); this.#applyFocal();
     this.applyQuality(); this.wm.relayout(); this.#listeners();
-    this.#ptBright(this.settings.ptBright);
+    this.#ptBright(this.settings.ptBright); applySkin(this, this.settings.skin);
   }
+  setSkin(id, at) { this.set('skin', id); applySkin(this, id, at); }
 
   /* ---- preferências ---- */
   #load() { try { return JSON.parse(localStorage.getItem('hz.settings')) || {}; } catch { return {}; } }
@@ -398,6 +412,7 @@ class HorizonSystem {
     if (key === 'handStyle') this.handRenderer.setStyle(value);
     if (key === 'sparks') this.handRenderer.sparks = value;
     if (key === 'ambience') this.sound.setAmbience(value);
+    if (key === 'rain') this.sound.setRain(value);
     if (key === 'detail') this.hands.engine.detailSize = value;
     if (key === 'hands') { this.hands.setEnabled(value); if (value && this.hands.engine.mode === 'off') this.startHands(); }
     if (key === 'engine') this.startHands();
@@ -429,7 +444,7 @@ class HorizonSystem {
     await new Promise(r => setTimeout(r, 420));
     const intro = this.tour.intro();
 
-    this.sound.setAmbience(this.settings.ambience);
+    this.sound.setAmbience(this.settings.ambience); this.sound.setRain(this.settings.rain);
     this.setMode(this.state.camera ? this.settings.mode : 'vr', { instant: true, silent: true });
     if (this.settings.world !== 'home') this.setWorld(this.settings.world, { enter: false });
     this.apps.restore();
@@ -616,7 +631,7 @@ class HorizonSystem {
   async setWorld(id, { enter = true } = {}) {
     this.set('world', id); let next = this.home;
     if (id !== 'home') {
-      try { const { makeWorld } = await import('./worlds.js'); if (this.settings.world !== id) return; next = this.env.name === id ? this.env : makeWorld(id, this); }
+      try { const { makeWorld } = await import(id === 'bed' ? './world-bed.js' : './worlds.js'); if (this.settings.world !== id) return; next = this.env.name === id ? this.env : makeWorld(id, this); }
       catch (e) { console.error('[mundo]', e); this.toast('Mundo indisponível', 'Verifique a internet e tente de novo.', 'warn'); return; }
     }
     const vr = this.state.mode === 'vr';
@@ -628,7 +643,7 @@ class HorizonSystem {
       if (this.settings.world !== id) { next.group.removeFromParent(); if (next !== this.home) next.dispose(); return; }
       if (vr && enter) { this.sound.play('toMR'); if (!await this.#portal(false, 'mr')) { next.dispose(); return; } }
       const old = this.env; this.env = next; old.group.visible = false; if (old !== this.home) old.dispose();
-      if (vr) { next.group.visible = true; if (enter) { this.sound.play('whoosh'); if (await this.#portal(true, id)) this.worldCanvas.style.clipPath = ''; } }
+      if (enter) next.begin?.(); if (vr) { next.group.visible = true; if (enter) { this.sound.play('whoosh'); if (await this.#portal(true, id)) this.worldCanvas.style.clipPath = ''; } }
     }
     if (!vr && enter) this.setMode('vr');
   }
@@ -743,7 +758,7 @@ class HorizonSystem {
     this.sound.update();
 
     if (!this.state.game) {
-      this.wm.update(dt); this.dock.panel.update(dt); this.keyboard.update(dt);
+      this.wm.update(dt); this.dock.lens(dt); this.keyboard.update(dt);
       this.stage.render(this.cssScene, this.camera, this.view.f);
     }
     this.renderer.render(this.scene, this.camera);

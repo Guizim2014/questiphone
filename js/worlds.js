@@ -9,8 +9,8 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 const TAU = Math.PI * 2, { clamp } = THREE.MathUtils;
-const PASS = 'varying vec3 vP; varying vec2 vUv; void main(){ vP = (modelMatrix * vec4(position, 1.)).xyz; vUv = uv; gl_Position = projectionMatrix * viewMatrix * vec4(vP, 1.); }';
-const NOISE = /* glsl */`
+export const PASS = 'varying vec3 vP; varying vec2 vUv; void main(){ vP = (modelMatrix * vec4(position, 1.)).xyz; vUv = uv; gl_Position = projectionMatrix * viewMatrix * vec4(vP, 1.); }';
+export const NOISE = /* glsl */`
   float h1(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
   float h3(vec3 p) { p = fract(p * .3183 + .1); p *= 17.; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
   float n2(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f); return mix(mix(h1(i), h1(i + vec2(1, 0)), f.x), mix(h1(i + vec2(0, 1)), h1(i + vec2(1, 1)), f.x), f.y); }
@@ -22,13 +22,13 @@ const NOISE = /* glsl */`
 `;
 const seeded = s => () => (s = (s * 16807) % 2147483647) / 2147483647;
 
-class World {
+export class World {
   constructor(sys) { this.sys = sys; this.group = new THREE.Group(); this.u = { uTime: { value: 0 }, uNight: { value: 1 } }; this.uPx = { value: 1 }; this.made = []; this.night = 1; this.build(); }
   mat(vertexShader, fragmentShader, extra = {}, uniforms = {}) { return new THREE.ShaderMaterial({ uniforms: { ...this.u, uPx: this.uPx, ...uniforms }, vertexShader, fragmentShader, ...extra }); }
   add(geo, mat, order = 0) { const m = new THREE.Mesh(geo, mat); m.renderOrder = order; m.frustumCulled = false; this.group.add(m); return m; }
   /** Desenha um shader em uma textura, uma única vez. */
-  bake(frag, w, h) {
-    const t = new THREE.WebGLRenderTarget(w, h, { depthBuffer: false }), r = this.sys.renderer, s = new THREE.Scene(), m = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.mat('varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }', NOISE + frag, { depthTest: false }));
+  bake(frag, w, h, tile = false) {
+    const t = new THREE.WebGLRenderTarget(w, h, { depthBuffer: false, ...(tile ? { generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, wrapS: THREE.RepeatWrapping, wrapT: THREE.RepeatWrapping } : {}) }), r = this.sys.renderer, s = new THREE.Scene(), m = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.mat('varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }', NOISE + frag, { depthTest: false }));
     m.frustumCulled = false; s.add(m); const old = r.getRenderTarget(); r.setRenderTarget(t); r.render(s, this.sys.camera); r.setRenderTarget(old); m.geometry.dispose(); m.material.dispose();
     t.texture.wrapS = THREE.RepeatWrapping; this.made.push(t); return t.texture;
   }

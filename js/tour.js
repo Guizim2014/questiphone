@@ -163,6 +163,8 @@ const SCENES = {
   },
 };
 
+const LOGO = '<svg viewBox="0 0 120 120"><defs><radialGradient id="oi" cx=".35" cy=".3" r=".9"><stop offset="0" stop-color="#fff"/><stop offset=".45" stop-color="#8fcaff"/><stop offset="1" stop-color="#3a5bff"/></radialGradient></defs><g class="o2"><ellipse cx="60" cy="60" rx="52" ry="19" transform="rotate(62 60 60)"/></g><g class="o1"><ellipse cx="60" cy="60" rx="52" ry="19" transform="rotate(-28 60 60)"/></g><circle class="core" cx="60" cy="60" r="17" fill="url(#oi)"/><circle class="moon" cx="60" cy="60" r="5"/></svg>';
+
 const LESSONS = [
   { id: 'aim', title: 'Mire com a mão', text: 'Estenda a mão atrás do iPhone. O anel mostra para onde ela aponta e encosta sozinho no botão mais próximo.', ask: 'Mostre a mão para a câmera', done: 'Mão encontrada' },
   { id: 'pinch', title: 'Pince para clicar', text: 'Encoste o polegar no indicador e solte. Você pode pinçar rápido, sem apertar.', ask: 'Pince 3 vezes', done: 'Pinça ajustada à sua mão', need: 3 },
@@ -181,12 +183,12 @@ export class Tour {
   constructor(sys) { this.sys = sys; this.el = document.getElementById('tour'); this.stage = null; }
   get active() { return !!this.stage; }
 
-  /** Abertura: o horizonte acende, o visor se desenha e o nome aparece. Um toque pula. */
+  /** Abertura: estrelas caem para o centro, as órbitas se desenham e o nome aparece. Um toque pula. */
   async intro() {
     const { sys, el } = this; this.stage = 'intro'; document.body.classList.add('touring');
-    const word = h('div', { class: 'in-word', 'aria-label': 'HorizonOS' }, [...'HorizonOS'].map((c, i) => h('span', { text: c, 'aria-hidden': 'true', style: { '--i': i } })));
+    const word = h('div', { class: 'in-word', 'aria-label': 'Orbiva' }, [...'Orbiva'].map((c, i) => h('span', { text: c, 'aria-hidden': 'true', style: { '--i': i } })));
     const box = h('div', { class: 'intro' }, h('i', { class: 'in-sky' }), h('i', { class: 'in-line' }), h('i', { class: 'in-ring a' }), h('i', { class: 'in-ring b' }), h('i', { class: 'in-ring c' }),
-      h('div', { class: 'in-logo', html: '<svg viewBox="0 0 240 120" aria-hidden="true"><rect class="v" x="22" y="14" width="196" height="92" rx="44" pathLength="1"/><g><rect x="62" y="36" width="20" height="48" rx="10"/><rect x="110" y="36" width="20" height="48" rx="10"/><rect x="158" y="36" width="20" height="48" rx="10"/></g></svg>' }), word, h('div', { class: 'in-sub', text: 'Seu espaço, na sua frente' }));
+      h('div', { class: 'in-logo boot-orb', html: LOGO }), h('div', { class: 'in-stars', 'aria-hidden': 'true' }, Array.from({ length: 26 }, (_, i) => h('i', { style: { '--a': `${i * 137.5}deg`, '--r': `${24 + (i * 37 % 60)}vmin`, '--d': `${(i % 9) * .07}s` } }))), word, h('div', { class: 'in-sub', text: 'Seu espaço, na sua frente' }));
     el.replaceChildren(box); el.hidden = false; sys.sound.play('startup');
     await Promise.race([wait(3300), new Promise(r => { this.skip = r; box.addEventListener('pointerdown', r); })]);
     this.skip = null; box.classList.add('out'); await wait(520); if (this.stage === 'intro') this.#close();

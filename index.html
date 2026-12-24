@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-  <title>HorizonOS Web</title>
+  <title>Orbiva</title>
   <meta name="description" content="Interface espacial no Safari do iPhone, com giroscópio, passthrough e rastreamento de mãos.">
   <meta name="theme-color" content="#0a0d14">
   <meta name="color-scheme" content="dark">
@@ -11,11 +11,11 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <meta name="apple-mobile-web-app-title" content="HorizonOS">
+  <meta name="apple-mobile-web-app-title" content="Orbiva">
   <!-- O player do YouTube recusa a incorporação (erro 153) se a página não enviar o Referer. -->
   <meta name="referrer" content="strict-origin-when-cross-origin">
 
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230b1220'/%3E%3Crect x='9' y='21' width='46' height='24' rx='12' fill='none' stroke='%2375b8ff' stroke-width='4'/%3E%3Ccircle cx='23' cy='33' r='3.4' fill='%23fff'/%3E%3Ccircle cx='32' cy='33' r='3.4' fill='%23fff'/%3E%3Ccircle cx='41' cy='33' r='3.4' fill='%23fff'/%3E%3C/svg%3E">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230b1220'/%3E%3Cg fill='none' stroke='%2375b8ff' stroke-width='3'%3E%3Cellipse cx='32' cy='32' rx='25' ry='9' transform='rotate(-28 32 32)'/%3E%3Cellipse cx='32' cy='32' rx='25' ry='9' transform='rotate(62 32 32)' opacity='.5'/%3E%3C/g%3E%3Ccircle cx='32' cy='32' r='8' fill='%23dff0ff'/%3E%3C/svg%3E">
   <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
   <link rel="preconnect" href="https://i.ytimg.com">
   <link rel="stylesheet" href="css/horizon-theme.css">
@@ -69,22 +69,8 @@
   <main id="boot">
     <div class="boot-glow" aria-hidden="true"></div>
     <section class="boot-card">
-      <div class="boot-visor" aria-hidden="true">
-        <svg viewBox="0 0 240 120">
-          <defs>
-            <linearGradient id="vg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fdfefe"/><stop offset="1" stop-color="#b9c4d6"/></linearGradient>
-            <linearGradient id="vl" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d2738"/><stop offset="1" stop-color="#05070c"/></linearGradient>
-          </defs>
-          <rect x="22" y="14" width="196" height="92" rx="44" fill="url(#vg)"/>
-          <g fill="url(#vl)">
-            <rect x="62" y="36" width="20" height="48" rx="10"/>
-            <rect x="110" y="36" width="20" height="48" rx="10"/>
-            <rect x="158" y="36" width="20" height="48" rx="10"/>
-          </g>
-          <g class="lens"><circle cx="72" cy="49" r="4"/><circle cx="72" cy="70" r="4"/><circle cx="120" cy="60" r="4"/><circle cx="168" cy="49" r="4"/><circle cx="168" cy="70" r="4"/></g>
-        </svg>
-      </div>
-      <h1>HorizonOS Web</h1>
+      <div class="boot-orb" aria-hidden="true"><svg viewBox="0 0 120 120"><defs><radialGradient id="og" cx=".35" cy=".3" r=".9"><stop offset="0" stop-color="#fff"/><stop offset=".45" stop-color="#8fcaff"/><stop offset="1" stop-color="#3a5bff"/></radialGradient></defs><g class="o2"><ellipse cx="60" cy="60" rx="52" ry="19" transform="rotate(62 60 60)"/></g><g class="o1"><ellipse cx="60" cy="60" rx="52" ry="19" transform="rotate(-28 60 60)"/></g><circle class="core" cx="60" cy="60" r="17" fill="url(#og)"/><circle class="moon" cx="60" cy="60" r="5"/></svg></div>
+      <h1>Orbiva</h1>
       <p class="boot-sub">Vire o iPhone de lado, segure à altura dos olhos e deixe uma das mãos livre atrás dele.</p>
 
       <ul class="boot-steps" aria-label="Permissões necessárias">
@@ -95,7 +81,7 @@
 
       <div id="boot-warning" class="boot-warning" hidden></div>
 
-      <button id="enter-btn" class="btn primary big" type="button">Entrar no HorizonOS</button>
+      <button id="enter-btn" class="btn primary big" type="button">Entrar no Orbiva</button>
       <p class="boot-foot">A imagem da câmera é processada só neste aparelho. Olhe em volta antes de se mover.</p>
     </section>
   </main>

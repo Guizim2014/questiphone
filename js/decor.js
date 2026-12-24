@@ -67,7 +67,7 @@ class Wall {
     const S = 512, c = i.cv ??= Object.assign(document.createElement('canvas'), { width: S, height: S }), g = c.getContext('2d'), d = i.data; g.clearRect(0, 0, S, S); g.fillStyle = PAPER[d.color] || PAPER.amarelo; g.fillRect(0, 0, S, S); const sh = g.createLinearGradient(0, 0, 0, S); sh.addColorStop(0, 'rgba(0,0,0,.13)'); sh.addColorStop(.12, 'rgba(0,0,0,0)'); sh.addColorStop(.8, 'rgba(255,255,255,.12)'); sh.addColorStop(1, 'rgba(0,0,0,.08)'); g.fillStyle = sh; g.fillRect(0, 0, S, S);
     g.fillStyle = '#26252b'; g.textAlign = 'center'; g.textBaseline = 'middle'; const text = d.text || 'Nota vazia'; let lines, fs = 92;
     for (; fs > 26; fs -= 5) { g.font = `600 ${fs}px "Bradley Hand", "Segoe Print", "Marker Felt", "Comic Sans MS", cursive`; lines = []; let wide = false; for (const par of text.split('\n')) { let l = ''; for (const w of par.split(/\s+/)) { const n = l ? l + ' ' + w : w; if (g.measureText(w).width > S - 70) wide = true; if (g.measureText(n).width > S - 70 && l) { lines.push(l); l = w; } else l = n; } lines.push(l); } if (!wide && lines.length * fs * 1.14 < S - 80) break; }
-    lines.forEach((l, n) => g.fillText(l, S / 2, S / 2 + 10 + (n - (lines.length - 1) / 2) * fs * 1.14, S - 40)); if (!i.tex) { i.tex = new THREE.CanvasTexture(c); i.tex.colorSpace = THREE.SRGBColorSpace; i.tex.anisotropy = 4; i.body.material.map = i.tex; } i.tex.needsUpdate = true;
+    lines.forEach((l, n) => g.fillText(l, S / 2, S / 2 + 10 + (n - (lines.length - 1) / 2) * fs * 1.14, S - 40)); if (d.done) { g.fillStyle = 'rgba(255,255,255,.38)'; g.fillRect(0, 0, S, S); g.strokeStyle = '#2b8a4a'; g.lineCap = 'round'; g.lineWidth = 9; lines.forEach((l, n) => { const w = Math.min(S - 40, g.measureText(l).width) / 2 + 12, y = S / 2 + 12 + (n - (lines.length - 1) / 2) * fs * 1.14; g.beginPath(); g.moveTo(S / 2 - w, y + 4); g.quadraticCurveTo(S / 2, y - 7, S / 2 + w, y - 2); g.stroke(); }); g.lineWidth = 20; g.beginPath(); g.moveTo(S - 112, S - 82); g.lineTo(S - 84, S - 54); g.lineTo(S - 36, S - 118); g.stroke(); } if (!i.tex) { i.tex = new THREE.CanvasTexture(c); i.tex.colorSpace = THREE.SRGBColorSpace; i.tex.anisotropy = 4; i.body.material.map = i.tex; } i.tex.needsUpdate = true;
   }
   resize(i, k) { const d = i.data, w = clamp(d.w * k, .14, 2.6); d.h *= w / d.w; d.w = w; this.#size(i); this.save(i); }
   frame(i, f) { i.data.frame = f; i.frame.material.color.set(FRAMES[f]); i.frame.material.metalness = f === 'dourado' ? .7 : .05; this.save(i); }
@@ -142,12 +142,12 @@ export class Gallery extends DecorApp {
 export class Notes extends DecorApp {
   constructor(sys) { super(sys, 'notes', 'Notas'); this.color = 'amarelo'; this.empty = 'Pince uma nota para mover ou editar.'; }
   body() {
-    this.field = textField(this.sys, { placeholder: 'Escreva o lembrete', iconName: 'note', label: 'Texto da nota', onSubmit: v => this.commit(v) }); this.field.el.style.flex = '1';
+    this.field = textField(this.sys, { placeholder: 'Escreva o lembrete', iconName: 'note', label: 'Texto da nota', onSubmit: v => this.commit(v) }); Object.assign(this.field.el.style, { flex: '1', minWidth: '210px' });
     this.dots = h('div', { class: 'pet-dots' }, Object.entries(PAPER).map(([k, c]) => h('button', { class: 'pet-dot' + (k === this.color ? ' on' : ''), 'aria-label': 'Papel ' + k, data: { k }, style: { background: c }, on: { click: () => { this.color = k; this.#dots(); const i = this.edit; if (i) { i.data.color = k; this.wall.write(i); this.wall.save(i); } } } })));
     return h('div', { class: 'tool-row' }, this.field.el, this.dots, this.go = h('button', { class: 'btn primary', html: icon('plus'), on: { click: () => this.commit(this.field.value.trim()) } }, 'Colar'));
   }
   #dots() { for (const x of this.dots.children) x.classList.toggle('on', x.dataset.k === this.color); }
-  extra() { return []; }
+  extra(i) { return [h('button', { class: 'btn', html: icon(i.data.done ? 'undo' : 'check'), on: { click: () => { i.data.done = !i.data.done; this.wall.write(i); this.wall.save(i); this.wall.select(i); this.sys.sound.play(i.data.done ? 'install' : 'snap'); } } }, i.data.done ? 'Reabrir' : 'Feito')]; }
   onPick(i) { this.edit = i; if (!this.field) return; if (i) { this.field.set(i.data.text); this.color = i.data.color; this.#dots(); } this.go.lastChild.textContent = i ? 'Salvar' : 'Colar'; }
   /** Salva a nota escolhida ou cola uma nova. */
   async commit(text) {

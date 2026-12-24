@@ -38,6 +38,15 @@ const RECIPES = {
 
   whoosh: s => { s.noise({ d: .55, g: .16, ff: 300, ft: 2400, q: .9, a: .12, rev: .5 }); s.tone({ f: 90, to: 240, d: .6, g: .12, type: 'sawtooth', lp: 500, lpTo: 1600, a: .1, rev: .5 }); [659, 988, 1318].forEach((f, i) => s.tone({ f, d: .5, g: .05, at: .22 + i * .07, rev: .8 })); },
 
+  // ---- Loja e temas ----
+  install: s => { [523, 659, 784, 1046].forEach((f, i) => s.tone({ f, d: .3, g: .09, at: i * .07, rev: .5 })); s.tone({ f: 2093, d: .4, g: .03, at: .3, rev: .8 }); },
+  skin: s => { s.noise({ d: .9, g: .07, ff: 400, ft: 4200, q: .8, a: .2, rev: .5 }); [262, 330, 392, 523, 659].forEach((f, i) => s.tone({ f, d: .6, g: .07, at: i * .06, rev: .7 })); },
+
+  // ---- Cama no oceano ----
+  thunder: (s, o) => { const g = o.g || .34, r = { pan: o.pan, rev: .8, bus: o.amb ? 'amb' : 'fx' }; s.noise({ d: 4.6, a: .5, g: g * 1.5, ff: 210, ft: 60, q: .4, type: 'lowpass', ...r }); s.noise({ at: .9, d: 3.6, a: .7, g, ff: 130, ft: 50, q: .5, type: 'lowpass', ...r }); s.tone({ f: 46, to: 30, d: 3.4, a: .5, g: g * .8, ...r }); },
+  dream: s => { [196, 246.9, 293.7, 370, 440, 587.3].forEach((f, i) => { s.tone({ f, d: 7.5 - i * .5, a: 1.6, at: i * .55, g: .045, rev: 1 }); s.tone({ f: f * 2.003, d: 5, a: 1.4, at: i * .55 + .3, g: .012, rev: 1 }); }); s.noise({ d: 9, a: 3, g: .05, ff: 260, ft: 900, q: .5, rev: .6 }); },
+  land: s => { s.noise({ d: 1.5, a: .12, g: .16, ff: 700, ft: 200, q: .5, type: 'lowpass', rev: .5 }); [293.7, 440, 587.3].forEach((f, i) => s.tone({ f, d: 2.2, a: .05, at: i * .12, g: .05, rev: .9 })); },
+
   // ---- Arena ----
   crumble: (s, o) => { for (let i = 0; i < 7; i++) s.noise({ at: .08 + i * .07 + Math.random() * .05, d: .07, g: .22 - i * .02, ff: 500 + Math.random() * 1500, q: 2.5, pan: o.pan, bus: 'fx' }); s.noise({ d: .7, g: .4, ff: 900, ft: 90, q: .4, type: 'lowpass', pan: o.pan, rev: .3, bus: 'fx' }); s.tone({ f: 84, to: 30, d: .5, g: .5, pan: o.pan, bus: 'fx' }); },
 
@@ -95,6 +104,7 @@ const AMBIENCE = {
   space: { noise: [[150, .8, .30, .05, .4]], drone: [[55, .11, .07], [82.6, .06, .05], [110.4, .035, .09]], chance: s => { const f = [440, 523, 659, 784][Math.floor(Math.random() * 4)]; s.tone({ f, d: 3, a: 1, g: .035, rev: 1, bus: 'amb', pan: Math.random() * 1.6 - .8 }); } },
   sea: { noise: [[260, 1, .62, .09, .55], [700, 3, .05, .21, .8, 'bandpass']], drone: [[48, .08, .06]], chance: s => { if (Math.random() < .35) s.tone({ f: 190 + Math.random() * 70, to: 120 + Math.random() * 160, d: 2.6, a: .7, g: .05, rev: 1, bus: 'amb' }); else for (let i = 0; i < 6; i++) s.tone({ f: 420 + i * 60 + Math.random() * 220, to: 900 + Math.random() * 500, d: .07, g: .035, at: i * .08 + Math.random() * .05, rev: .5, bus: 'amb' }); } },
   city: { noise: [[210, .5, .62, .06, .35], [900, .6, .05, .13, .8, 'bandpass']], drone: [[61, .03, .11]], chance: s => { const pan = Math.random() * 1.8 - .9; if (Math.random() < .6) s.noise({ d: 3.4, a: 1.5, g: .10, ff: 500, ft: 260, q: .7, pan, bus: 'amb' }); else [349, 440].forEach(f => s.tone({ f, d: .28, a: .03, g: .018, type: 'sawtooth', lp: 900, pan, rev: 1, bus: 'amb' })); } },
+  bed: { rain: 1, noise: [[5200, .3, .15, .05, .18, 'highpass'], [1500, .5, .20, .07, .25, 'bandpass'], [330, .7, .34, .11, .6], [150, .8, .40, .08, .75]], chance: s => { const n = 5 + Math.floor(Math.random() * 7); for (let i = 0; i < n; i++) s.tone({ f: 620 + Math.random() * 900, to: 380 + Math.random() * 300, d: .045, g: .022 * (s.rainVol ?? 1), at: Math.random() * 1.1, pan: Math.random() * 1.6 - .8, rev: .25, bus: 'amb' }); } },
   snow: { noise: [[480, 2.4, .20, .08, .75, 'bandpass'], [190, .6, .34, .05, .6]], chance: s => { for (let i = 0; i < 5; i++) s.noise({ at: Math.random() * .7, d: .02, g: .10, ff: 1800 + Math.random() * 2600, q: 2, pan: -.3, bus: 'amb' }); } },
 };
 
@@ -152,6 +162,7 @@ export class SoundFX {
     for (let i = 0; i < n.length; i++) n[i] = Math.random() * 2 - 1;
   }
 
+  get ready() { return !!this.ctx && !this.held && this.ctx.state === 'running'; }
   setVolume(v) {
     this.volume = v;
     if (this.ctx && !this.held) this.master.gain.setTargetAtTime(v, this.ctx.currentTime, .02);
@@ -168,6 +179,8 @@ export class SoundFX {
 
   /* ---- som do mundo virtual ---- */
   setAmbience(v) { this.ambVol = v; this.#ambLevel(); }
+  /** Força da chuva: some só com o chiado, as ondas continuam. */
+  setRain(v) { this.rainVol = .15 + v; if (this.amb?.rain) this.amb.rain.forEach(g => g.gain.setTargetAtTime(this.rainVol, this.ctx.currentTime, .3)); }
   /** name: mundo cujo som deve tocar, ou null. quiet: há um vídeo ou um jogo com som próprio. */
   ambience(name, quiet = false) {
     if (!this.ctx) return; if (this.quiet !== quiet) { this.quiet = quiet; this.#ambLevel(); }
@@ -178,7 +191,8 @@ export class SoundFX {
     const out = this.ctx.createGain(); out.gain.value = 0; out.gain.setTargetAtTime(1, t, 1.2); out.connect(this.buses.amb); this.amb = { name, out, nodes: [], next: t + 2, chance: A.chance };
     for (const [ff, q, g, rate, depth, type = 'lowpass'] of A.noise || []) {
       const src = this.ctx.createBufferSource(), f = this.ctx.createBiquadFilter(), amp = this.ctx.createGain(), lfo = this.ctx.createOscillator(), k = this.ctx.createGain(), k2 = this.ctx.createGain(); src.buffer = this.noiseBuf; src.loop = true; f.type = type; f.frequency.value = ff; f.Q.value = q; amp.gain.value = g; lfo.frequency.value = rate; k.gain.value = g * depth; k2.gain.value = ff * depth * .4;
-      src.connect(f).connect(amp).connect(out); lfo.connect(k).connect(amp.gain); lfo.connect(k2).connect(f.frequency); src.start(t, Math.random()); lfo.start(); this.amb.nodes.push(src, lfo);
+      let end = out; if (A.rain && ff > 1000) { end = this.ctx.createGain(); end.gain.value = this.rainVol ?? 1; end.connect(out); (this.amb.rain ??= []).push(end); }
+      src.connect(f).connect(amp).connect(end); lfo.connect(k).connect(amp.gain); lfo.connect(k2).connect(f.frequency); src.start(t, Math.random()); lfo.start(); this.amb.nodes.push(src, lfo);
     }
     for (const [fq, g, rate] of A.drone || []) { const o = this.ctx.createOscillator(), amp = this.ctx.createGain(), lfo = this.ctx.createOscillator(), k = this.ctx.createGain(); o.frequency.value = fq; amp.gain.value = g; lfo.frequency.value = rate; k.gain.value = g * .7; o.connect(amp).connect(out); lfo.connect(k).connect(amp.gain); o.start(); lfo.start(); this.amb.nodes.push(o, lfo); }
   }
@@ -217,6 +231,9 @@ export class SoundFX {
   }
 
   tone({ f, to, d, g, at = 0, a = .004, type = 'sine', lp, lpTo, ...route }) {
+    if (!this.ready) return;
+    const V = !route.bus && this.voice;                       // sons da interface seguem o tema
+    if (V) { f *= V.k; if (to) to *= V.k; if (V.type) { type = V.type; g *= V.g ?? 1; lp ??= V.lp; } if (V.rev && route.rev) route.rev = Math.min(1, route.rev * V.rev); }
     const t = this.ctx.currentTime + at, o = this.ctx.createOscillator();
     o.type = type;
     o.frequency.setValueAtTime(f, t);
@@ -233,6 +250,7 @@ export class SoundFX {
   }
 
   noise({ d, g, ff, ft, q = 1, at = 0, a = .003, type = 'bandpass', ...route }) {
+    if (!this.ready) return;
     const t = this.ctx.currentTime + at, src = this.ctx.createBufferSource();
     src.buffer = this.noiseBuf; src.loop = true;
     const flt = this.ctx.createBiquadFilter();

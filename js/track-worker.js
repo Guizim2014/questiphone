@@ -44,12 +44,12 @@ async function handle(m) {
     try { if (!new OffscreenCanvas(2, 2).getContext('2d')) throw 0; } catch { postMessage({ type: 'nocanvas' }); }
     tr = m.saved ? Tracker.load(m.saved) : new Tracker({ w: m.w, h: m.h, f: m.f, height: m.height });
     if (m.saved) tr.f = m.f; else if (m.at) { tr.p[0] = m.at[0]; tr.p[2] = m.at[1]; }
-    lastLag = 0;
+    tr.sliced = true; lastLag = 0; todo.length = 0;
   }
   else if (!tr) return;
-  else if (m.type === 'floor') { tr.floorMode = m.on; if (!m.on) tr.floorSeen = true; }
-  else if (m.type === 'measure') tr.measure(m.tag, m.rho, m.sure, m.grid);
-  else if (m.type === 'warp') tr.reshape(m.fixes);
+  else if (m.type === 'floor') { tr.floorMode = m.on; if (!m.on) tr.floorSeen = tr.bridge = true; }
+  // Estas duas mexem no mapa inteiro: esperam o ajuste em andamento terminar.
+  else if (m.type === 'measure' || m.type === 'warp') { todo.push(m); if (!tr.job) flush(); }
   else if (m.type === 'save') postMessage({ type: 'saved', map: tr.save() });
   else if (m.type === 'frame') {
     const t0 = performance.now();
@@ -66,10 +66,16 @@ async function handle(m) {
     // Correção do rumo: diferença entre o giro resolvido e o do sensor, em torno da vertical.
     const yaw = Math.atan2(r.corr[2] - r.corr[6], r.corr[0] + r.corr[8]);
     const out = { type: 'pose', t: m.t, seq: m.seq, state: r.state, lost: r.lost, p: Array.from(r.p), yaw, lag, ms: performance.now() - t0, read, inliers: tr.stats.inliers, tried: tr.stats.tried, kfs: tr.kfs.length };
-    if (tr.frame % 6 === 0) { let n = 0, b = 0; for (const p of tr.points) if (p.mature) { n++; if (p.floor) b++; } out.firm = n; out.firmFloor = b; out.lens = tr.focalEstimate; }
+    if (tr.frame % 6 === 0) { let n = 0, b = 0; for (const p of tr.points) if (p.mature) { n++; if (p.floor) b++; } out.firm = n; out.firmFloor = b; out.lens = tr.focalByDepth; }
     if (m.cloud) { const c = []; for (const p of tr.points) if (p.seen > tr.frame - 4) c.push(p.X[0], p.X[1], p.X[2], p.mature ? 1 : 0); out.cloud = Float32Array.from(c); }
     out.bridge = !!tr.bridge && r.state === 'ok' && r.lost > 0;
     if (m.anchors) { const see = found || out.bridge; out.anchors = see ? tr.anchors() : null; out.probe = see ? tr.probe(m.anchors) : null; out.R = Array.from(mul(expSO3(0, 0, 0), r.R)); out.f = tr.f; out.id = m.anchors; }
-    postMessage(out);
+    postMessage(out); pump();
   }
 }
+
+/* O ajuste do mapa roda nos intervalos entre os quadros, em fatias curtas: um quadro novo nunca espera por ele. */
+const todo = [], tick = new MessageChannel(); let due = false;
+function flush() { for (const m of todo.splice(0)) if (m.type === 'warp') tr.reshape(m.fixes); else tr.measure(m.tag, m.rho, m.sure, m.grid); }
+function pump() { if (!due && (tr.job || tr.owe)) { due = true; tick.port2.postMessage(0); } }
+tick.port1.onmessage = () => { due = false; if (!tr) return; tr.work(6); if (!tr.job) flush(); pump(); };

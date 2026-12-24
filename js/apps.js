@@ -1,11 +1,12 @@
 /**
- * apps.js: todos os aplicativos do HorizonOS Web.
+ * apps.js: os aplicativos principais do Orbiva.
  *   1 Utilidades · 2 YouTube (API, cota, cache) · 3 Questub · 4 Navegador
  *   5 Sandbox 3D · 6 Desenho Aéreo · 7 Widgets · 8 Configurações · 9 Arena · 10 Registro
  */
 import * as THREE from 'three';
 import { h, icon, iconButton, slider, toggle, segmented, makeDrag } from './window-manager.js';
 import { textField, readClipboard } from './virtual-keyboard.js';
+import { CATALOG, GROUPS, STARTERS } from './catalog.js';
 import { RoomScan } from './scan.js';
 import { WorldsApp } from './worlds-app.js';
 
@@ -621,7 +622,7 @@ class Questub {
       h('div', { class: 'qt-ctl' },
         h('div', {}, iconButton('back10', 'Voltar 10 segundos', () => this.#skip(-10)), this.playBtn, iconButton('fwd10', 'Avançar 10 segundos', () => this.#skip(10))),
         h('div', {}, this.volBtn, this.rateBtn, this.qualBtn, this.curveBtn, this.likeBtn, iconButton('mini', 'Miniatura', () => this.mini(true), 'icon-btn win-only'),
-          iconButton('minus', 'Diminuir a tela', () => this.sys.cinema.resize(1 / 1.2), 'icon-btn cine-only'), iconButton('plus', 'Aumentar a tela', () => this.sys.cinema.resize(1.2), 'icon-btn cine-only'), iconButton('lock', 'Bloquear as mãos de novo', () => this.sys.cinema.lock(), 'icon-btn cine-only'), this.cineBtn)));
+          iconButton('minus', 'Diminuir a tela', () => this.sys.cinema.resize(1 / 1.2), 'icon-btn cine-only'), iconButton('plus', 'Aumentar a tela', () => this.sys.cinema.resize(1.2), 'icon-btn cine-only'), iconButton('tune', 'Lugar e conforto da tela', () => this.sys.cinema.sheet(), 'icon-btn cine-only'), iconButton('lock', 'Bloquear as mãos de novo', () => this.sys.cinema.lock(), 'icon-btn cine-only'), this.cineBtn)));
     return this.playerEl = h('div', { class: 'qt-player' }, this.screen, this.info, this.bar,
       h('div', { class: 'qt-minibar' }, this.miniPlay, this.miniTitle, iconButton('expand', 'Voltar ao tamanho normal', () => this.mini(false)), iconButton('close', 'Fechar o vídeo', () => this.win.close())));
   }
@@ -714,6 +715,7 @@ class Questub {
       this.yt.unMute(); this.yt.setVolume(this.prefs.volume * 100); this.yt.playVideo();
     }
     if (s === PAUSED || s === PLAYING) this.asked = false;
+    if (s === ENDED && this.sys.cinema.ended()) return;
     if (s === ENDED && !this.next() && !this.sys.cinema.on && !this.win.mini) this.sys.hint('Fim do vídeo. Escolha o próximo ao lado.');
   }
   /** O iOS pausa vídeos que ganham som sem toque. Se acontecer, volta a tocar mudo e pede o toque. */
@@ -930,18 +932,20 @@ const SITES = [
 ];
 
 class Browser {
-  constructor(sys) { this.sys = sys; }
+  constructor(sys, id = 'browser') { this.sys = sys; this.id = id; }
+  /** Outra janela do navegador, ao lado desta. */
+  #another() { for (let i = 2; i < 5; i++) if (!this.sys.wm.get('browser-' + i)) return new Browser(this.sys, 'browser-' + i).open(); }
   open() {
-    const sys = this.sys;
-    if (sys.wm.get('browser')) return sys.wm.open({ id: 'browser' });
+    const sys = this.sys, { id } = this;
+    if (sys.wm.get(id)) return sys.wm.open({ id });
     this.stack = []; this.pos = -1;
     this.url = textField(sys, { placeholder: 'Endereço ou assunto', label: 'Endereço ou pesquisa', iconName: 'globe', onSubmit: q => this.go(q) });
     this.body = h('div', { class: 'br-body' });
     const external = h('button', { class: 'icon-btn', html: icon('external'), 'aria-label': 'Abrir no Safari', on: { click: e => { const u = this.stack[this.pos]; const href = u?.startsWith('http') ? u : WIKI + (u?.startsWith('wiki:') ? '/wiki/' + encodeURIComponent(u.slice(5)) : ''); if (!(e.isTrusted || e.fromTouch)) return sys.toast('Toque com o dedo', 'O Safari só abre abas com um toque real.', 'phone'); window.open(href, '_blank', 'noopener'); } } });
     sys.wm.open({
-      id: 'browser', title: 'Navegador', size: p => (p ? { w: 580, h: 820 } : { w: 1000, h: 560 }),
+      id, title: 'Navegador', size: p => (p ? { w: 580, h: 820 } : { w: 1000, h: 560 }),
       content: h('div', { class: 'panel grow', style: { display: 'flex', 'flex-direction': 'column' } },
-        h('div', { class: 'qt-top' }, iconButton('back', 'Voltar', () => this.#step(-1)), iconButton('forward', 'Avançar', () => this.#step(1)), this.url.el, iconButton('home', 'Página inicial', () => this.go('home')), external),
+        h('div', { class: 'qt-top' }, iconButton('back', 'Voltar', () => this.#step(-1)), iconButton('forward', 'Avançar', () => this.#step(1)), this.url.el, iconButton('home', 'Página inicial', () => this.go('home')), external, iconButton('plus', 'Nova janela', () => this.#another())),
         this.body),
     });
     this.go('home');
@@ -1293,6 +1297,7 @@ class Settings {
       content: h('div', { class: 'panel grow', style: { display: 'flex', 'flex-direction': 'column' } }, h('div', { class: 'win-head' }, h('h2', { text: 'Configurações rápidas' })),
         h('div', { class: 'set-body scroll', style: { flex: 1 } },
           row('Ambiente', null, this.mode),
+          row('Tema do sistema', 'Cores, barra, sons e brilho das mãos.', h('button', { class: 'pill', text: 'Escolher', on: { click: () => sys.launch('themes') } })),
           row('Céu da sala virtual', null, segmented([['sunset', 'Pôr do sol'], ['night', 'Noite']], s.theme, v => sys.set('theme', v))),
           row('Volume do sistema', null, sl('volume', 'Volume do sistema', 0, 1)),
           row('Brilho do passthrough', null, sl('ptBright', 'Brilho do passthrough', .3, 1.5)),
@@ -1947,27 +1952,15 @@ class Arena {
 /* ================================================================== 10. registro */
 
 /** Tudo o que aparece na Dock e na biblioteca. */
-const CATALOG = [
-  { id: 'questub', title: 'Questub', icon: 'play', color: 'g-red', group: 'Assistir e navegar', note: 'Vídeos do YouTube em tela gigante' },
-  { id: 'browser', title: 'Navegador', icon: 'globe', color: 'g-blue', group: 'Assistir e navegar', note: 'Sites em uma janela flutuante' },
-  { id: 'arena', title: 'Modo de Tiro VR', icon: 'gun', color: 'g-violet', group: 'Jogos', note: 'Robôs quebram a sua parede' },
-  { id: 'saber', title: 'Sabre no Ritmo', icon: 'saber', color: 'g-pink', group: 'Jogos', note: 'Corte os blocos na batida' },
-  { id: 'hoops', title: 'Basquete em Casa', icon: 'hoop', color: 'g-orange', group: 'Jogos', note: 'Uma cesta na sua parede' },
-  { id: 'pet', title: 'Bichinho', icon: 'paw', color: 'g-teal', group: 'Na sua sala', note: 'Anda pelo chão e sobe nos móveis' },
-  { id: 'gallery', title: 'Galeria', icon: 'photo', color: 'g-violet', group: 'Na sua sala', note: 'Suas fotos em quadros na parede' },
-  { id: 'notes', title: 'Notas', icon: 'note', color: 'g-orange', group: 'Na sua sala', note: 'Lembretes colados na sala' },
-  { id: 'sandbox', title: 'Sandbox 3D', icon: 'cube', color: 'g-orange', group: 'Na sua sala', note: 'Objetos com peso de verdade' },
-  { id: 'draw', title: 'Desenho Aéreo', icon: 'pen', color: 'g-pink', group: 'Na sua sala', note: 'Desenhe no ar com a mão' },
-  { id: 'scan', title: 'Escaneamento de sala', icon: 'scan', color: 'g-green', group: 'Na sua sala', note: 'Ensina a sala ao sistema' },
-  { id: 'worlds', title: 'Mundos e mãos', icon: 'world', color: 'g-blue', group: 'Sistema', note: 'Troque o cenário e o estilo das mãos' },
-  { id: 'voice', title: 'Comando de voz', icon: 'mic', color: 'g-red', group: 'Sistema', note: 'Peça falando' },
-  { id: 'widgets', title: 'Widgets', icon: 'widgets', color: 'g-teal', group: 'Sistema', note: 'Relógio, clima e calendário' },
-  { id: 'settings', title: 'Configurações', icon: 'gear', color: 'g-slate', group: 'Sistema', note: 'Som, mãos, altura e qualidade' },
-];
 /** Estes só são baixados quando alguém os abre. */
 const LATER = {
   saber: () => import('./saber.js').then(m => m.Saber), hoops: () => import('./hoops.js').then(m => m.Hoops), pet: () => import('./pet.js').then(m => m.Pet),
   gallery: () => import('./decor.js').then(m => m.Gallery), notes: () => import('./decor.js').then(m => m.Notes), voice: () => import('./voice.js').then(m => m.Voice),
+  themes: () => import('./skins.js').then(m => m.Themes), store: () => import('./store.js').then(m => m.Store),
+  ninja: () => import('./fun-ninja.js').then(m => m.Ninja), invasion: () => import('./fun-invasion.js').then(m => m.Invasion), boxing: () => import('./fun-boxing.js').then(m => m.Boxing), bowling: () => import('./fun-bowling.js').then(m => m.Bowling),
+  darts: () => import('./fun-darts.js').then(m => m.Darts), golf: () => import('./fun-golf.js').then(m => m.Golf), drums: () => import('./fun-music.js').then(m => m.Drums), piano: () => import('./fun-music.js').then(m => m.Piano),
+  clay: () => import('./fun-clay.js').then(m => m.Clay), blocks: () => import('./fun-blocks.js').then(m => m.Blocks), planets: () => import('./fun-planets.js').then(m => m.Planets), aquarium: () => import('./fun-aquarium.js').then(m => m.Aquarium),
+  breathe: () => import('./fun-breathe.js').then(m => m.Breathe), measure: () => import('./fun-measure.js').then(m => m.Measure),
 };
 
 /** Biblioteca: todos os apps, por assunto. */
@@ -1976,18 +1969,25 @@ class Library {
   open() {
     const { sys } = this;
     if (sys.wm.get('library')) return sys.wm.open({ id: 'library' });
-    const tile = a => { const ic = h('span', { class: `app-ic ${a.color}`, html: icon(a.icon) }); return h('button', { class: 'lib-app', 'aria-label': a.title, on: { click: () => { const el = ic; sys.launch(a.id, el); if (!['worlds', 'settings', 'widgets', 'voice'].includes(a.id)) setTimeout(() => sys.wm.get('library')?.close(), 60); } } }, ic, h('span', {}, h('b', { text: a.title }), h('small', { text: a.note }))); };
+    const tile = a => { const ic = h('span', { class: `app-ic ${a.color}`, html: icon(a.icon) }); return h('button', { class: 'lib-app', 'aria-label': a.title, on: { click: () => { const el = ic; sys.launch(a.id, el); if (!['worlds', 'settings', 'widgets', 'voice', 'store', 'themes'].includes(a.id)) setTimeout(() => sys.wm.get('library')?.close(), 60); } } }, ic, h('span', {}, h('b', { text: a.title }), h('small', { text: a.note }))); };
     sys.wm.open({
       id: 'library', title: 'Todos os apps', size: p => (p ? { w: 580, h: 820 } : { w: 900, h: 560 }),
-      content: h('div', { class: 'panel grow', style: { display: 'flex', 'flex-direction': 'column' } }, h('div', { class: 'win-head' }, h('h2', { text: 'Todos os apps' })),
-        h('div', { class: 'scroll lib', style: { flex: 1 } }, [...new Set(CATALOG.map(a => a.group))].flatMap(g => [h('h3', { text: g }), h('div', { class: 'lib-grid' }, CATALOG.filter(a => a.group === g).map(tile))]))),
+      content: h('div', { class: 'panel grow', style: { display: 'flex', 'flex-direction': 'column' } }, h('div', { class: 'win-head' }, h('h2', { text: 'Todos os apps' }), h('button', { class: 'pill', html: icon('store'), on: { click: () => sys.launch('store') } }, 'Loja')),
+        this.list = h('div', { class: 'scroll lib', style: { flex: 1 } })),
     });
+    this.tile = tile; this.paint();
+  }
+  /** Só mostra o que está instalado. */
+  paint() {
+    if (!this.sys.wm.get('library')) return; let i = 0; const mine = CATALOG.filter(a => this.sys.apps.has(a.id));
+    this.list.replaceChildren(...GROUPS.filter(g => mine.some(a => a.group === g)).flatMap(g => [h('h3', { text: g }), h('div', { class: 'lib-grid' }, mine.filter(a => a.group === g).map(a => { const t = this.tile(a); t.style.setProperty('--i', Math.min(i++, 14)); return t; }))]));
   }
 }
 
 export function createApps(sys) {
   const apps = { scan: new RoomScan(sys), questub: new Questub(sys), arena: new Arena(sys), browser: new Browser(sys), sandbox: new Sandbox(sys), draw: new AirDraw(sys), widgets: new Widgets(sys), settings: new Settings(sys), library: new Library(sys), worlds: new WorldsApp(sys) };
   const info = Object.fromEntries([...CATALOG, { id: 'library', title: 'Todos os apps', icon: 'apps', color: 'g-slate' }].map(a => [a.id, a])), waiting = new Set();
+  const mine = new Set(store.get('apps.mine', STARTERS)), has = id => !info[id]?.store || mine.has(id); let recent = store.get('apps.recent', ['arena', 'saber', 'hoops', 'pet']);
   const on = ids => ids.map(id => info[id]);
   /** Devolve o app, baixando o código dele na primeira vez. */
   const load = async id => {
@@ -1996,8 +1996,12 @@ export function createApps(sys) {
   };
   return Object.assign(apps, {
     info, load,
-    dock: [...on(['questub', 'arena', 'saber', 'hoops', 'pet', 'browser', 'library']), { id: 'mode', title: 'Passthrough/VR', icon: 'vr', color: 'g-slate', action: () => sys.toggleMode() }],
+    has,
+    setInstalled(id, yes) { yes ? mine.add(id) : mine.delete(id); store.set('apps.mine', [...mine]); apps.library.paint(); sys.dock.fill(); sys.dock.refresh(); },
+    dock: () => [...on(['questub', 'browser', ...[...new Set([...recent, ...STARTERS])].filter(has).slice(0, 3), 'store', 'library']), { id: 'mode', title: 'Passthrough/VR', icon: 'vr', color: 'g-slate', action: () => sys.toggleMode() }],
     launch: async id => {
+      if (!has(id)) { const S = await load('store'); return S.open(id); }                // ainda não instalado: abre a página dele na Loja
+      if (info[id]?.store && recent.slice(0, 3).indexOf(id) < 0) { recent = [id, ...recent.filter(x => x !== id)].slice(0, 8); store.set('apps.recent', recent); setTimeout(() => { sys.dock.fill(); sys.dock.refresh(); }, 1000); }
       if (apps[id]?.open) return apps[id].open();
       if (!LATER[id] || waiting.has(id)) return;
       waiting.add(id);
@@ -2009,6 +2013,6 @@ export function createApps(sys) {
     restore: () => { if (store.get('decor.has', false) && store.get('decor.keep', true)) load('gallery').then(a => a.restore()).catch(e => console.info('[decor]', e)); },
     onMode: mode => apps.settings.mode?.setValue(mode),
     onRecenter: () => {},
-    onRoom: room => { apps.sandbox.onRoom(room); for (const id of ['pet', 'hoops', 'gallery', 'notes']) apps[id]?.onRoom?.(room); },
+    onRoom: room => { apps.sandbox.onRoom(room); for (const id of ['pet', 'hoops', 'gallery', 'notes', 'darts', 'bowling', 'golf', 'invasion', 'blocks', 'aquarium', 'measure']) apps[id]?.onRoom?.(room); },
   });
 }

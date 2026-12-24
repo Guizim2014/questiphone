@@ -33,7 +33,7 @@ export class Game {
       h('header', {}, h('span', { class: `app-ic ${this.color}`, html: icon(this.ic) }), h('h2', { text: this.title }), this.best ? h('span', { class: 'arena-best', text: `Recorde ${this.best.toLocaleString('pt-BR')}` }) : null, iconButton('close', 'Sair', () => this.exit())),
       h('div', { class: 'arena-tips' }, this.tips.map(([t, b]) => h('div', {}, h('b', { text: t }), b))),
       h('div', { class: 'arena-opts' }, mode, ...this.options()),
-      h('button', { class: 'btn primary big', text: 'Jogar', on: { click: () => this.start() } }));
+      h('button', { class: 'btn primary big', text: this.verb || 'Jogar', on: { click: () => this.start() } }));
   }
   async start() {
     const { sys } = this, { space } = sys; this.sheet(null); this.clear();
@@ -45,10 +45,10 @@ export class Game {
   pause() {
     if (this.state === 'paused') return this.resume(); if (this.state !== 'playing') return;
     this.state = 'paused'; this.sys.state.gameCapture = false; this.onPause?.(true);
-    this.dialog('Jogo pausado', h('header', {}, h('h2', { text: 'Pausado' })),
+    this.dialog(this.plain ? 'Pausado' : 'Jogo pausado', h('header', {}, h('h2', { text: 'Pausado' })),
       h('button', { class: 'btn primary big', text: 'Continuar', on: { click: () => this.resume() } }),
-      h('div', { class: 'sheet-row' }, h('button', { class: 'btn', text: 'Recomeçar', on: { click: () => this.start() } }), h('button', { class: 'btn', html: icon('vr'), on: { click: () => this.sys.toggleMode() } }, 'Trocar ambiente')),
-      h('div', { class: 'sheet-row' }, h('button', { class: 'btn', text: 'Menu do jogo', on: { click: () => this.toMenu() } }), h('button', { class: 'btn danger', text: 'Sair do jogo', on: { click: () => this.exit() } })));
+      h('div', { class: 'sheet-row' }, h('button', { class: 'btn', text: this.plain ? 'Começar de novo' : 'Recomeçar', on: { click: () => this.start() } }), h('button', { class: 'btn', html: icon('vr'), on: { click: () => this.sys.toggleMode() } }, 'Trocar ambiente')),
+      h('div', { class: 'sheet-row' }, h('button', { class: 'btn', text: this.plain ? 'Menu' : 'Menu do jogo', on: { click: () => this.toMenu() } }), h('button', { class: 'btn danger', text: this.plain ? 'Sair' : 'Sair do jogo', on: { click: () => this.exit() } })));
   }
   resume() { this.sheet(null); this.state = 'playing'; this.sys.state.gameCapture = true; this.onPause?.(false); }
   toMenu() { this.sys.state.gameCapture = false; this.state = 'menu'; this.hud.hidden = true; this.clear(); this.menu(); }
@@ -57,10 +57,10 @@ export class Game {
     const record = this.score > this.best; this.state = 'over'; this.sys.state.gameCapture = false;
     if (record) { this.best = this.score; store.set(`${this.id}.best`, this.best); }
     this.sys.sound.play(record ? 'power' : 'over');
-    setTimeout(() => this.state === 'over' && this.dialog('Fim de jogo', h('header', {}, h('h2', { text: record ? 'Novo recorde' : title })),
+    setTimeout(() => this.state === 'over' && this.dialog(title, h('header', {}, h('h2', { text: record ? 'Novo recorde' : title })),
       h('div', { class: 'arena-stats' }, stats.map(([v, l]) => h('div', {}, h('b', { text: v }), l))),
-      h('button', { class: 'btn primary big', text: 'Jogar de novo', on: { click: () => this.start() } }),
-      h('div', { class: 'sheet-row' }, h('button', { class: 'btn', text: 'Menu do jogo', on: { click: () => this.toMenu() } }), h('button', { class: 'btn', text: 'Sair', on: { click: () => this.exit() } }))), 1000);
+      h('button', { class: 'btn primary big', text: this.plain ? 'De novo' : 'Jogar de novo', on: { click: () => this.start() } }),
+      h('div', { class: 'sheet-row' }, h('button', { class: 'btn', text: this.plain ? 'Menu' : 'Menu do jogo', on: { click: () => this.toMenu() } }), h('button', { class: 'btn', text: 'Sair', on: { click: () => this.exit() } }))), 1000);
   }
   exit() {
     const { sys } = this; this.state = 'off'; this.sheet(null); this.clear(); this.onExit?.();
@@ -79,7 +79,7 @@ export class Game {
     this.el.barBox = d('ah-bar', this.el.bar);
     this.nums = Array.from({ length: 14 }, () => { const e = d('ah-dmg'); e.style.opacity = 0; return { e, t: 0, x: 0, y: 0 }; }); this.num = 0;
     this.hud.replaceChildren(this.el.hurt, ...this.nums.map(n => n.e), d('tl', this.el.barBox, d('ah-label', this.el.left, this.el.right)), d('tc', this.el.top), d('tr', d('', this.el.score, this.el.combo), iconButton('pause', 'Pausar', () => this.pause())), ...(this.extras?.() || []), this.el.banner);
-    this.hud.hidden = true;
+    this.hud.classList.toggle('plain', !!this.plain); this.hud.hidden = true;
   }
   banner(text, sub = '') { const b = this.el.banner; b.textContent = text; if (sub) b.append(h('small', { text: sub })); b.classList.remove('go'); void b.offsetWidth; b.classList.add('go'); }
   /** Texto que sobe a partir de um ponto do mundo. */

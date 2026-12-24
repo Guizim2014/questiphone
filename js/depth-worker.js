@@ -69,6 +69,11 @@ async function depth(m) {
     fix = { tag: m.tag, rho, grid: { g, gw, gh }, sure: q.floor > .09 || (q.nM > 20 && q.model > .5) ? 1 : .5 };
   }
   postMessage({ type: 'step', ok, q, fix, ms: Math.round(performance.now() - t0), R: m.R });
+  // As fotos voltaram ao começo: encaixa a volta agora, e a câmera acompanha a correção.
+  if (ok && room.looped) {
+    postMessage({ type: 'closing', on: true }); for (const _ of room.close(9)); lastMesh = 0; dirty = 1;
+    postMessage({ type: 'closing', on: false, fixes: room.fixes });
+  }
   if (dirty && performance.now() - lastMesh > Math.max(fine ? 1300 : 700, meshMs * 5)) { dirty = 0; const t1 = performance.now(), s = build(false); lastMesh = performance.now(); meshMs = lastMesh - t1; if (s) postMessage({ type: 'mesh', ...s }, [s.pos.buffer, s.nor.buffer, s.age.buffer, s.idx.buffer, s.cls.buffer, s.sure.buffer]); }
 }
 

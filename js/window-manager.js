@@ -2,7 +2,7 @@
  * window-manager.js
  *   Componentes (h, icon, slider, toggle, segmented, makeDrag)
  *   SpatialPanel         elemento DOM ancorado em yaw/pitch/distância ao redor do usuário
- *   WindowManager        até 3 janelas em arco: foco, arraste 3D, redimensionar, minimizar
+ *   WindowManager        até 4 janelas lado a lado, sem uma cobrir a outra: foco, arraste 3D, redimensionar, minimizar
  *   InteractionManager   transforma mãos e toques em cliques, arrastes e rolagem
  */
 import * as THREE from 'three';
@@ -13,7 +13,9 @@ import { TAPPABLE, pickAt } from './aim.js';
 
 /** Metros por pixel CSS dentro do espaço 3D. */
 export const PX = .0016;
-const MAX_WINDOWS = 3;
+const MAX_WINDOWS = 4, GAP = .045;                                // folga entre janelas vizinhas, em radianos
+/** Com mais janelas abertas o conjunto recua um pouco, para as vizinhas aparecerem no canto do olho. */
+const BACK = [1, 1.1, 1.18, 1.24];
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const damp = (cur, goal, lambda, dt) => cur + (goal - cur) * (1 - Math.exp(-lambda * dt));
 
@@ -64,6 +66,24 @@ const ICONS = {
   paw: '<path d="M12 12.200c2.600 0 5 2.800 5 5.200 0 1.800-1.400 2.600-2.800 2.200-1.400-.4-3-.4-4.400 0-1.400.4-2.800-.4-2.800-2.200 0-2.400 2.400-5.200 5-5.200z"/><ellipse cx="6" cy="10.600" rx="1.600" ry="2"/><ellipse cx="18" cy="10.600" rx="1.600" ry="2"/><ellipse cx="9.400" cy="6.400" rx="1.600" ry="2.200"/><ellipse cx="14.600" cy="6.400" rx="1.600" ry="2.200"/>',
   photo: '<rect x="3.400" y="4.600" width="17.200" height="14.800" rx="3"/><circle cx="8.600" cy="9.600" r="1.700"/><path d="M4 17.400l5-4.600 3.200 2.800 3.600-3.800 4.600 4.600"/>', note: '<path d="M5 4.600h14v9.800L14 19.400H5z"/><path d="M19 14.400h-5v5M8.400 9h7M8.400 12.400h4"/>',
   world: '<circle cx="12" cy="12" r="5.800"/><path d="M6.600 9.800C3.600 11.800 2 14 2.800 15.200c1.200 1.900 6.600.7 11.800-2.500S22.200 6.400 21.200 4.800c-.7-1.100-3.200-1-6.200 0"/>', moon: '<path d="M20 14.2A8.2 8.2 0 0 1 9.8 4a8.2 8.2 0 1 0 10.2 10.2z"/>', bone: '<path d="M7.200 9.400a2.300 2.300 0 10-3.400 2.800 2.300 2.300 0 103 3.200l7.800-4.600a2.300 2.300 0 103.800-2 2.300 2.300 0 10-3.200-3.600z"/>',
+  bed: '<path d="M3 19v-6.400h18V19M3 16.400h18M5 12.600V7.400a1.600 1.600 0 011.600-1.600h10.800A1.600 1.600 0 0119 7.400v5.200"/><path d="M7.600 12.600v-1.400a1.200 1.200 0 011.200-1.200h2v2.600M13.200 12.600V10h2a1.200 1.200 0 011.200 1.200v1.400"/>', rotate: '<rect x="8.400" y="6.600" width="7.200" height="10.800" rx="1.800"/><path d="M4 9.600A8.600 8.600 0 0112 3.400M20 14.400a8.600 8.600 0 01-8 6.200M10.200 1.800L12.200 3.400l-1.600 2M13.800 22.200l-2-1.600 1.600-2"/>', move: '<path d="M12 3v18M3 12h18M9.400 5.600L12 3l2.600 2.600M9.400 18.400L12 21l2.600-2.600M5.600 9.400L3 12l2.600 2.600M18.400 9.400L21 12l-2.600 2.600"/>', tune: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.200"/><circle cx="9" cy="17" r="2.200"/>',
+  fruit: '<path d="M12 7.400c-4.400-2.400-8 .6-8 5.200 0 4.400 3.200 8 5.600 8 1 0 1.600-.5 2.400-.5s1.400.5 2.400.5c2.400 0 5.600-3.600 5.600-8 0-4.600-3.600-7.600-8-5.200z"/><path d="M12 7.400c0-2.200 1-3.800 3-4.600M3 21L21 5"/>',
+  ghost: '<path d="M5 20V11a7 7 0 0114 0v9l-2.300-2-2.300 2-2.400-2-2.400 2-2.300-2z"/><path d="M9.600 10.600v1.600M14.400 10.600v1.600"/>',
+  glove: '<path d="M7 14.400V8.600A4.600 4.600 0 0111.600 4h2A5.400 5.400 0 0119 9.400c0 2.600-1 4-2 5.200v2.200H7z"/><path d="M7 13.600a3 3 0 010-5.600M7.600 20h9M10.600 9.600h3.400"/>',
+  bowling: '<circle cx="8.600" cy="15" r="5.800"/><path d="M7 12.600h.1M9.800 12h.1M8.800 14.600h.1"/><path d="M16.800 3c1.300 0 2 1.100 2 2.400 0 1.500-.9 2-.9 3.600 0 2.200 2.300 3.600 2.300 7 0 2-.7 3.400-1.400 4.600h-3"/>',
+  dart: '<circle cx="11" cy="13" r="8"/><circle cx="11" cy="13" r="4"/><path d="M11 13l8-8M16.600 4.600V7.400h2.800l2-2.200h-2.600V2.600z"/>',
+  golf: '<path d="M9 18V3.400l8.600 3.800L9 11"/><ellipse cx="9" cy="18.600" rx="6" ry="2"/><circle cx="18" cy="18.400" r="1.500"/>',
+  drum: '<ellipse cx="12" cy="10" rx="8" ry="3.200"/><path d="M4 10v6.400c0 1.800 3.600 3.200 8 3.200s8-1.400 8-3.200V10M8 12.800v6M16 12.800v6M3 3l6.600 6M21 3l-6.600 6"/>',
+  piano: '<rect x="3" y="5" width="18" height="14" rx="2.200"/><path d="M9 19v-6M15 19v-6M7.400 5v7.600h3.200V5M13.400 5v7.600h3.200V5"/>',
+  clay: '<path d="M7 9.600C7 6 9 3.600 12 3.600s5 2.400 5 6c0 2.600-2 3-2 5s2 2 2 3.600H7c0-1.600 2-1.600 2-3.600s-2-2.400-2-5z"/><path d="M4 20.600h16M9.400 7.600c.6-1 1.400-1.400 2.600-1.400"/>',
+  planet: '<circle cx="12" cy="12" r="5"/><ellipse cx="12" cy="12" rx="10" ry="3.200" transform="rotate(-20 12 12)"/>',
+  fish: '<path d="M3 12c2.600-4 6-5.600 9.600-5.600 3 0 5.400 2 6.400 5.600-1 3.600-3.400 5.600-6.400 5.600C9 17.600 5.600 16 3 12z" transform="translate(2.500 0)"/><path d="M5.600 12L2 8v8zM17.400 10.600h.1"/>',
+  ruler: '<path d="M3.400 15.400L15.400 3.400l5.200 5.200-12 12z"/><path d="M7 12l2 2M10 9l2.600 2.600M13 6l2 2"/>',
+  breathe: '<circle cx="12" cy="12" r="2.600"/><path d="M12 9.400C9 7.400 9 4.600 12 2.800c3 1.800 3 4.600 0 6.600zM12 14.600c3 2 3 4.800 0 6.600-3-1.800-3-4.600 0-6.600zM9.400 12c-2 3-4.800 3-6.600 0 1.800-3 4.600-3 6.600 0zM14.600 12c2-3 4.800-3 6.600 0-1.800 3-4.600 3-6.600 0z"/>',
+  store: '<path d="M4.600 9.600V19a1.600 1.600 0 001.600 1.600h11.600a1.600 1.600 0 001.600-1.600V9.600M3 7l1.800-3.600h14.400L21 7c0 1.600-1.200 2.800-3 2.800S15 8.600 15 7c0 1.600-1.200 2.800-3 2.800S9 8.600 9 7c0 1.600-1.200 2.800-3 2.800S3 8.600 3 7z"/><path d="M9.600 20.600v-6h4.800v6"/>',
+  palette: '<path d="M12 3.400a8.600 8.600 0 100 17.200c1.300 0 1.800-1 1.400-2-.6-1.500.2-2.900 1.900-2.900h2.300a3 3 0 003-3C20.600 7.400 16.800 3.400 12 3.400z"/><path d="M8 12.600h.1M9.200 8.200h.1M14 7.200h.1M17.200 10.600h.1" stroke-width="2.600"/>',
+  table: '<path d="M3 8.500h18M5.500 8.500V19M18.500 8.500V19M3 8.500l2-3.500h14l2 3.500"/>',
+  tree: '<path d="M12 3l5 6.500h-2.600l4 5.500H5.600l4-5.500H7zM12 15v6"/>',
   undo: '<path d="M8.400 5L4.400 9l4 4"/><path d="M4.600 9h9.600a5 5 0 010 10H9"/>',
   keyboard: '<rect x="2.600" y="6" width="18.800" height="12" rx="2.600"/><path d="M6.400 10h.1M9.600 10h.1M12.800 10h.1M16 10h.1M8 14h8"/>',
   clipboard: '<rect x="5.400" y="4.800" width="13.200" height="16" rx="2.600"/><path d="M9.200 4.800V3.200h5.600v1.600M9 11h6M9 15h4"/>',
@@ -220,6 +240,9 @@ export class SpatialPanel {
     if (!this.object.visible) return;
     const n = this.now, g = this.goal, eye = this.sys.camera.position;
     for (const k in g) n[k] = damp(n[k], g[k], this.lambda, dt);
+    if (this.pose) {                                               // o cinema decide direção e inclinação por conta própria
+      this.object.position.set(0, 0, -n.dist).applyQuaternion(this.pose).add(eye); this.object.quaternion.copy(this.pose); this.object.scale.setScalar(PX * n.scale); return;
+    }
     const cp = Math.cos(n.pitch);
     this.object.position.set(eye.x - Math.sin(n.yaw) * cp * n.dist, eye.y + Math.sin(n.pitch) * n.dist, eye.z - Math.cos(n.yaw) * cp * n.dist);
     this.object.quaternion.setFromEuler(this._e.set(n.pitch - this.tilt, n.yaw, 0));
@@ -262,9 +285,10 @@ class SpatialWindow {
 
   #dragHandlers() {
     const sys = this.wm.sys;
-    let off;
+    let off, dragged;
     return {
       start: p => {
+        dragged = false;
         const a = sys.anglesAt(p.x, p.y), g = this.panel.now;
         off = { yaw: wrapPi(g.yaw - a.yaw), pitch: g.pitch - a.pitch, dist: g.dist, depth: p.hand?.depth };
         this.el.classList.add('dragging'); this.panel.lambda = 26; this.wm.focus(this); sys.sound.play('grab');
@@ -275,9 +299,9 @@ class SpatialWindow {
         if (this.mini) { this.follow = { yaw: wrapPi(goal.yaw - sys.gyro.yaw), pitch: goal.pitch - sys.gyro.pitch, own: true }; return; }
         // Aproximar ou afastar a mão traz ou empurra a janela.
         if (off.depth) goal.dist = clamp(off.dist * Math.pow(p.hand.depth / off.depth, 1.5), this.wm.R * .45, this.wm.R * 2.4);
-        this.panel.place(goal); this.moved = true;
+        this.panel.place(goal); this.moved = true; dragged = true;
       },
-      end: () => { this.el.classList.remove('dragging'); this.panel.lambda = 12; sys.sound.play('release'); },
+      end: () => { this.el.classList.remove('dragging'); this.panel.lambda = 12; if (dragged && !this.mini) this.wm.drop(this); sys.sound.play('release'); },
     };
   }
 
@@ -287,11 +311,11 @@ class SpatialWindow {
     return {
       start: p => { s0 = { x: p.x, y: p.y, w: this.w, h: this.h }; sys.sound.play('grab'); this.wm.focus(this); },
       move: p => {
-        const [dx, dy] = sys.unroll(p.x - s0.x, p.y - s0.y), k = 1 / this.wm.scale, o = this.opts;
+        const [dx, dy] = sys.unroll(p.x - s0.x, p.y - s0.y), k = this.panel.goal.dist / this.wm.R / this.wm.scale, o = this.opts;
         this.resized = true;
         // A janela cresce a partir do centro, por isso o fator 2.
         this.size = { w: Math.round(clamp(s0.w + dx * k * 2, o.minW || 460, o.maxW || 1500)), h: Math.round(clamp(s0.h + dy * k * 2, o.minH || 340, o.maxH || 1000)) };
-        this.applySize();
+        this.applySize(); this.wm.arrange();                    // as vizinhas abrem espaço enquanto esta cresce
       },
       end: () => sys.sound.play('release'),
     };
@@ -326,7 +350,7 @@ export class WindowManager {
     this.sys = sys;
     this.list = [];              // mais recente primeiro
     this.R = 2; this.scale = .5; this.hidden = false; this.baseYaw = 0; this.basePitch = 0;
-    this.onchange = null;
+    this.onchange = null; this.row = { left: [], mid: null, right: [] };
   }
   changed() { this.onchange?.(); }
   get(id) { return this.list.find(w => w.id === id); }
@@ -339,7 +363,7 @@ export class WindowManager {
     if (old) { old.minimized ? old.restore() : (old.moved = false, this.bringToCenter(old)); return old; }
     const win = new SpatialWindow(this, opts);
     this.makeRoom(win);
-    this.list.unshift(win);
+    this.list.unshift(win); this.#toMid(win);
     this.arrange();
     const from = this.born(win);
     Object.assign(win.panel.now, win.panel.goal, from || { scale: .84 });
@@ -363,13 +387,13 @@ export class WindowManager {
     return { yaw: this.baseYaw + a.yaw, pitch: this.basePitch + a.pitch, dist: a.dist, scale: a.px / win.w * a.dist / (this.sys.view.f * PX) };
   }
 
-  /** Com 3 janelas abertas, a mais antiga vai para a Dock. */
+  /** Com 4 janelas abertas, a mais antiga vai para a Dock. */
   makeRoom(except) {
     const others = this.visible.filter(w => w !== except && !w.mini);
-    while (others.length >= MAX_WINDOWS) { const w = others.pop(); w.minimized = true; w.panel.show(false); w.opts.onMinimize?.(); }
+    while (others.length >= MAX_WINDOWS) { const w = others.pop(); w.minimized = true; w.panel.show(false, false, this.homeOf(w)); w.opts.onMinimize?.(); this.sys.hint(`Cabem ${MAX_WINDOWS} janelas: ${w.title} foi guardada na Dock.`, 3200); }
   }
   bringToCenter(win) {
-    this.list = [win, ...this.list.filter(w => w !== win)];
+    this.list = [win, ...this.list.filter(w => w !== win)]; this.#toMid(win);
     this.arrange(); this.focus(win); this.changed();
   }
   focus(win) {
@@ -396,23 +420,56 @@ export class WindowManager {
   /** Ângulo que encosta a borda de cima de um painel (meia altura em px) na linha `top` da tela. */
   #hang(top, half) { const { H, f } = this.sys.view; return Math.atan((H / 2 - top) / f) - Math.atan(half / f); }
 
+  /* ---- fileira ---- */
+  #docked(w) { return !w.closed && !w.minimized && !w.mini && !w.moved && !w.opts.anchor; }
+  /** A janela vai para o meio; a que estava lá passa para o lado mais vazio. */
+  #toMid(win) {
+    if (win.opts.anchor) return; const r = this.row, i = r.left.indexOf(win), j = r.right.indexOf(win), old = r.mid; if (old === win) return;
+    r.mid = win;
+    if (i >= 0) { old ? r.left[i] = old : r.left.splice(i, 1); } else if (j >= 0) { old ? r.right[j] = old : r.right.splice(j, 1); }
+    else if (old) (r.left.length <= r.right.length ? r.left : r.right).unshift(old);
+  }
+  #sync() {
+    const r = this.row, live = w => this.#docked(w); r.left = r.left.filter(live); r.right = r.right.filter(live); if (r.mid && !live(r.mid)) r.mid = null;
+    for (const w of this.list) if (live(w) && w !== r.mid && !r.left.includes(w) && !r.right.includes(w)) { if (!r.mid) r.mid = w; else (r.left.length <= r.right.length ? r.left : r.right).push(w); }
+    if (!r.mid) r.mid = (r.left.length >= r.right.length ? r.left : r.right).shift() || null;                // fechou a do meio: a vizinha ocupa o lugar
+    while (r.left.length > r.right.length + 1) r.right.push(r.left.pop()); while (r.right.length > r.left.length + 1) r.left.push(r.right.pop());
+  }
+  /** Meia largura e meia altura que uma janela ocupa na vista, em radianos, contando a barra de baixo. */
+  #half(w, dist) { const k = PX * .5 / dist; return { x: Math.atan(w.w * k), y: Math.atan((w.h + 70) * k) }; }
+  #hits(yaw, pitch, h, o) { const g = o.panel.goal, q = this.#half(o, g.dist); return Math.abs(wrapPi(yaw - g.yaw)) < h.x + q.x + GAP * .5 && Math.abs(pitch - g.pitch) < h.y + q.y; }
+
+  /** Põe as janelas lado a lado. Cada uma começa onde a vizinha termina, então nenhuma cobre a outra. */
   arrange() {
-    const step = 2 * Math.atan((this.sys.view.portrait ? 580 : 1000) * PX / 2 / this.R) + .1;
-    const slots = [0, -step, step];           // centro, direita, esquerda
-    let i = 0;
-    const { H } = this.sys.view;
-    for (const w of this.visible) {
-      if (w.mini) continue;
-      if (w.theater || w.moved) { if (!w.opts.anchor) i++; continue; }
-      if (w.opts.anchor === 'top') {           // paletas de ferramentas: no alto, sem ocupar vaga no arco
-        const { top = 0, portrait } = this.sys.view, lift = this.#hang(portrait ? top + 58 : H * .04, w.h * this.scale / 1.8);
-        w.panel.place({ yaw: this.baseYaw, pitch: this.basePitch + lift, dist: this.R * (portrait ? 1.04 : .9) });
-        continue;
-      }
-      const slot = slots[i++] ?? 0;
-      const near = w === this.focused && this.visible.length > 1 ? .965 : 1;
-      w.panel.place({ yaw: this.baseYaw + slot, pitch: this.basePitch + this.lift, dist: this.R * near });
+    this.#sync(); const { top = 0, portrait, H } = this.sys.view, r = this.row, tools = this.visible.filter(w => w.opts.anchor === 'top' && !w.moved), free = this.visible.filter(w => w.moved && !w.mini && !w.theater);
+    let wide = 0;
+    for (const w of tools) {                   // paletas de ferramentas: no alto; o meio fica livre para o que elas criam
+      const lift = this.#hang(portrait ? top + 58 : H * .04, w.h * this.scale / 1.8), dist = this.R * (portrait ? 1.04 : .9);
+      w.panel.place({ yaw: this.baseYaw, pitch: this.basePitch + lift, dist }); wide = Math.max(wide, this.#half(w, dist).x);
     }
+    const n = (r.mid ? 1 : 0) + r.left.length + r.right.length + free.length, back = this.R * BACK[Math.min(n, BACK.length) - 1 || 0], pitch = this.basePitch + this.lift;
+    const put = (w, yaw) => { if (!w.theater) w.panel.place({ yaw: this.baseYaw + yaw, pitch, dist: back * (w === this.focused && n > 1 ? .985 : 1) }); };
+    const side = (list, s, edge) => {          // s: +1 esquerda, -1 direita
+      for (const w of list) {
+        const h = this.#half(w, back * .985); let yaw = edge + GAP + h.x;
+        for (let t = 0; t < 4; t++) { const o = free.find(f => this.#hits(this.baseYaw + s * yaw, pitch, h, f)); if (!o) break; yaw = Math.max(yaw + .02, s * wrapPi(o.panel.goal.yaw - this.baseYaw) + this.#half(o, o.panel.goal.dist).x + GAP + h.x); }
+        put(w, s * yaw); edge = yaw + h.x;
+      }
+    };
+    const blocked = r.mid && (wide || free.some(f => this.#hits(this.baseYaw, pitch, this.#half(r.mid, back), f)));
+    if (r.mid && !blocked) { put(r.mid, 0); const e = this.#half(r.mid, back * .985).x; side(r.left, 1, e); side(r.right, -1, e); }
+    else { side(r.mid ? [r.mid, ...r.left] : r.left, 1, wide); side(r.right, -1, wide); }
+  }
+
+  /** Soltou uma janela arrastada: perto da fileira ela entra na ordem; longe, fica onde está, se não cobrir ninguém. */
+  drop(win) {
+    if (win.opts.anchor) return; const g = win.panel.goal, h = this.#half(win, g.dist), others = this.visible.filter(w => w !== win && !w.mini);
+    const inRow = others.some(w => !w.moved && !w.opts.anchor) && Math.abs(g.pitch - this.basePitch - this.lift) < .3 && Math.abs(wrapPi(g.yaw - this.baseYaw)) < 1.9, over = others.some(o => this.#hits(g.yaw, g.pitch, h, o));
+    if (!inRow && !over) { this.arrange(); return; }
+    // Reconstrói a fileira pela posição de cada uma, da esquerda para a direita.
+    win.moved = false; const r = this.row, all = [...r.left, r.mid, ...r.right].filter(w => w && w !== win), rel = w => wrapPi(w.panel.goal.yaw - this.baseYaw); all.push(win);
+    all.sort((a, b) => rel(b) - rel(a)); const m = Math.floor((all.length - 1) / 2) + (all.length % 2 ? 0 : rel(all[Math.floor((all.length - 1) / 2)]) > -rel(all[Math.floor(all.length / 2)]) ? 1 : 0);
+    r.mid = all[m]; r.left = all.slice(0, m).reverse(); r.right = all.slice(m + 1); this.arrange(); this.sys.sound.play('snap');
   }
 
   /** Gira o conjunto de janelas em torno da pessoa, sem mexer no mundo. */

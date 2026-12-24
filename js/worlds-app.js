@@ -3,7 +3,7 @@ import { h, icon, slider, toggle } from './window-manager.js';
 
 export const WORLDS = [
   ['home', 'Lago', 'Montanhas e um lago calmo'], ['space', 'Espaço', 'Estação em órbita de um planeta'], ['sea', 'Fundo do mar', 'Peixes, corais e raios de luz'],
-  ['city', 'Cidade à noite', 'No alto de um prédio'], ['snow', 'Montanha com neve', 'Neve caindo e aurora no céu'],
+  ['city', 'Cidade à noite', 'No alto de um prédio'], ['snow', 'Montanha com neve', 'Neve caindo e aurora no céu'], ['bed', 'Cama no oceano', 'Chuva forte, ondas lentas e luz quente'],
 ];
 export const HAND_STYLES = [['quest', 'Quest'], ['neon', 'Neon'], ['robot', 'Robô'], ['ghost', 'Fantasma'], ['galaxy', 'Galáxia']];
 
@@ -20,6 +20,8 @@ export class WorldsApp {
       content: h('div', { class: 'panel grow', style: { display: 'flex', 'flex-direction': 'column' } }, h('div', { class: 'win-head' }, h('h2', { text: 'Mundos e mãos' })),
         h('div', { class: 'scroll lib', style: { flex: 1 } }, h('h3', { text: 'Mundo virtual' }), worlds,
           h('div', { class: 'set-row' }, h('div', {}, 'Som ambiente', h('small', { text: 'Toca na sala virtual e para quando há vídeo.' })), slider({ label: 'Som ambiente', value: s.ambience, onInput: v => { s.ambience = v; sys.sound.setAmbience(v); }, onChange: v => sys.set('ambience', v) }).el),
+          h('div', { class: 'set-row' }, h('div', {}, 'Chuva', h('small', { text: 'Na cama no oceano.' })), slider({ label: 'Força da chuva', value: s.rain, onInput: v => { s.rain = v; sys.sound.setRain(v); }, onChange: v => sys.set('rain', v) }).el),
+          h('div', { class: 'set-row' }, h('div', {}, 'Balanço das ondas', h('small', { text: 'Na cama no oceano.' })), slider({ label: 'Balanço das ondas', value: s.sway, onInput: v => { s.sway = v; }, onChange: v => sys.set('sway', v) }).el),
           h('h3', { text: 'Suas mãos' }), hands,
           h('div', { class: 'set-row' }, h('div', {}, 'Faíscas ao pinçar'), toggle(s.sparks, 'Faíscas ao pinçar', v => sys.set('sparks', v))))),
     });

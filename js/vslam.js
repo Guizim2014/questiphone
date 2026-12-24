@@ -323,7 +323,7 @@ export class Tracker {
 
   /* ---- profundidade ---- */
   #updateDepth(ob, R, p, sigP) {
-    const pt = ob.pt; if (pt.mature) return;
+    const pt = ob.pt; if (pt.mature || pt.held) return;
     const o = this._o3 ??= new Float64Array(3); if (!this.project(pt.X, R, p, o)) return;
     this.#dRho(pt, R, p, o);
     const s2 = PX_SIGMA * PX_SIGMA + (sigP * this.f * pt.rho) ** 2, { ju, jv } = this, jj = ju * ju + jv * jv;
@@ -371,14 +371,18 @@ export class Tracker {
     const t0 = now(); this.frame++;
     const dt = this.t < 0 ? .033 : Math.min(.3, Math.max(.001, t - this.t)); this.t = t;
     const pyr = this.pyr = buildPyramid(gray, this.w, this.h, this.pyr), speed = Math.hypot(...omega);
-    const Rp = mul(this.corr, Rg), was = this.R;
+    const Rp = mul(this.corr, Rg), was = this.R; this._Rg = Rg;
     if (this.state === 'init') {
       this.R = Rp; this.#spawn(pyr, Rp, this.p, [], 140);
       if (this.points.length < 25) this.points.length = 0; else { this.state = 'ok'; this.#keyframe([...this.points].map(pt => ({ pt, u: pt.ref.u, v: pt.ref.v, ok: true })), Rp, Rp); }
       this.stats.ms = now() - t0; return this.#result();
     }
     const decay = Math.exp(-dt * 3), pp = new Float64Array(3);
-    for (let k = 0; k < 3; k++) pp[k] = this.p[k] + (this.state === 'ok' ? this.v[k] * dt * decay : 0);
+    // Logo depois de uma parede lisa os pontos são todos novos e a distância deles ainda é um palpite: vale o balanço
+    // do braço, e a imagem só pode corrigir aos poucos. Sem isso o mapa saía andando pela sala.
+    const fresh = this.bridge && this.bridgeT !== undefined && t - this.bridgeT < (this.agreed ? 1 : 7);
+    for (let k = 0; k < 3; k++) pp[k] = this.p[k] + (this.state !== 'ok' ? 0 : fresh ? this.arm.L * (was[k * 3 + 2] - Rp[k * 3 + 2]) : this.v[k] * dt * decay);
+    const sp = fresh ? .003 + dt * .1 : .06 + dt * 1.5;
 
     if (this.state === 'lost') { this.#relocalize(pyr, Rp, Rg); this.stats.ms = now() - t0; return this.#result(); }
 
@@ -390,7 +394,7 @@ export class Tracker {
     // Com poucos pontos firmes o giroscópio sabe mais do giro do que a imagem.
     let firm = 0; for (const o of obs) if (o.pt.mature) firm++;
     const sr = (.22 + Math.min(1.6, speed * .55)) * D2R * (firm < 14 ? .35 + .65 * firm / 14 : 1);
-    let sol = obs.length >= 9 ? this.#solve(obs, Rp, pp, { sr, sp: .06 + dt * 1.5, wide: true }) : null;
+    let sol = obs.length >= 9 ? this.#solve(obs, Rp, pp, { sr, sp, wide: true }) : null;
     let Rn = Rp, pn = pp;
     if (sol && sol.inliers >= 8) { Rn = sol.R; pn = sol.p; }
     const done = new Set(lead.map(x => x.pt));
@@ -400,11 +404,11 @@ export class Tracker {
       tried++;
       if (this.#find(pt, pyr, Rn, pn, sol ? 0 : reach, out)) obs.push({ pt, u: out[0], v: out[1], z: out[2] });
     }
-    sol = obs.length >= 9 ? this.#solve(obs, Rp, pp, { sr, sp: .06 + dt * 1.5, wide: !sol }) : null;
+    sol = obs.length >= 9 ? this.#solve(obs, Rp, pp, { sr, sp, wide: !sol }) : null;
     const S = this.stats; S.tried = tried; S.tracked = obs.length; S.inliers = sol ? sol.inliers : 0;
 
     const jump = sol ? Math.hypot(sol.p[0] - this.p[0], sol.p[1] - this.p[1], sol.p[2] - this.p[2]) : 0;
-    const fine = sol && sol.inliers >= 11 && sol.inliers > obs.length * .45 && jump < .12 + dt * 4;
+    const fine = sol && sol.inliers >= 11 && sol.inliers > obs.length * .45 && jump < (this.bridge ? .06 + dt * 2.2 : .12 + dt * 4);
     if (!fine) {
       this.lost++; this.good = 0; for (let k = 0; k < 3; k++) this.v[k] *= .5;
       this.R = Rp;
@@ -413,9 +417,9 @@ export class Tracker {
         for (let k = 0; k < 3; k++) this.p[k] += this.arm.L * (was[k * 3 + 2] - Rp[k * 3 + 2]);
         if (this.lost > 3 && this.lost % 3 === 1) {
           this.#relocalize(pyr, Rp, Rg);
-          if (this.lost > 6 && speed < 1.4 && (this.lost > 70 || this.deep && t - this.deep.t < 2.5)) {      // espera a IA dizer a distância; só chuta se demorar
+          if (this.lost > 6 && speed < 1.4 && (t - this.okT > 2.2 || this.deep && t - this.deep.t < 2.5)) {      // espera a IA dizer a distância; só chuta se demorar
             const n = this.points.length, obs = []; this.#spawn(pyr, Rp, this.p, obs, 80);
-            if (obs.length < 14) this.points.length = n; else { this.lost = 0; this.good = 0; this.v.fill(0); this.bridged = (this.bridged || 0) + 1; this.#keyframe(obs, Rp, Rp, speed); }
+            if (obs.length < 14) this.points.length = n; else { this.lost = 0; this.good = 0; this.v.fill(0); this.bridged = (this.bridged || 0) + 1; this.bridgeT = t; this.agreed = false; this.#keyframe(obs, Rp, Rp, speed); }
           }
         }
       } else if (this.lost > 14) { this.state = 'lost'; this.lostAt = t; }
@@ -433,14 +437,14 @@ export class Tracker {
     for (const ob of obs) {
       const pt = ob.pt;
       if (ob.ok) {
-        pt.obs++; pt.miss = 0; pt.seen = this.frame; this.#updateDepth(ob, sol.R, sol.p, sigP);
+        pt.obs++; pt.miss = 0; pt.seen = this.frame; pt.mu = ob.u; pt.mv = ob.v; this.#updateDepth(ob, sol.R, sol.p, sigP);
         if (this.#stale(pt, sol.R, sol.p) && ob.z > .8 && speed < 1.2) this.#setRef(pt, pyr, ob.u, ob.v, sol.R, sol.p);
       } else pt.miss += 2;
     }
     for (const { pt } of vis.slice(0, tried)) if (pt.seen !== this.frame) pt.miss++;
     const good = obs.filter(o => o.ok);
     if (this.#needKeyframe(good)) { if (this.points.length < MAX_POINTS && speed < 1.4) this.#spawn(pyr, sol.R, sol.p, good, 50); this.#keyframe(good, sol.R, mul(this.corr, Rg), speed); }
-    else if (this.frame % 5 === 0 && good.length < 110 && speed < 1.1) this.#spawn(pyr, sol.R, sol.p, good, 26);
+    else if (t - (this.bornT ?? -9) > .16 && good.length < 110 && speed < 1.1) { this.bornT = t; this.#spawn(pyr, sol.R, sol.p, good, 26); }
     if (this.frame % 20 === 0) this.#prune();
     S.ms = now() - t0;
     return this.#result();
@@ -518,6 +522,28 @@ export class Tracker {
       this.f = f0; for (let c = 0; c < LENS.length; c++) L.cost[c] += costs[c]; L.n++; used++;
     }
   }
+  /**
+   * A lente, agora com a distância de cada ponto medida pela IA. O giro move todos os pontos por igual e o passo
+   * move mais os de perto: sabendo quem está perto, sobra um só foco que explica duas fotos com o giro do sensor.
+   */
+  #lensByDepth(s, rho) {
+    const seen = new Map(), { cx, cy } = this; s.pts.forEach((pt, j) => { if (rho[j] > 0 && s.uv[j * 2]) seen.set(pt.id, [s.uv[j * 2] - cx, cy - s.uv[j * 2 + 1], rho[j]]); });
+    const G = this.glass ??= { cost: new Float64Array(FOCI.length), n: 0, past: [], f: this.f }, B = { Rg: s.Rg, seen }; if (G.w !== this.w) { G.w = this.w; G.past = []; }
+    for (const A of G.past) {
+      const ang = Math.hypot(...logSO3(mulT(B.Rg, A.Rg))); if (ang < 7 * D2R || ang > 32 * D2R) continue;
+      const pair = []; for (const [id, a] of A.seen) { const b = seen.get(id); if (b) pair.push([a, b]); } if (pair.length < 14) continue;
+      const cost = FOCI.map(k => (pairCost(pair, A.Rg, B.Rg, G.f * k, 0) + pairCost(pair, B.Rg, A.Rg, G.f * k, 1)) / 2), low = Math.min(...cost); if (low > 3.2) continue;
+      for (let i = 0; i < cost.length; i++) G.cost[i] += (cost[i] - low) * Math.min(3, pair.length / 20); G.n++;
+    }
+    G.past.push(B); if (G.past.length > 9) G.past.shift();
+  }
+  /** Foco real ÷ foco em uso pela medida com profundidade, e a certeza (0 a 1). */
+  get focalByDepth() {
+    const G = this.glass; if (!G || G.n < 5) return null; let b = 0; for (let i = 1; i < FOCI.length; i++) if (G.cost[i] < G.cost[b]) b = i;
+    if (!b || b === FOCI.length - 1) return { k: FOCI[b], sure: 0, n: G.n, edge: true };
+    const l = G.cost[b - 1], c = G.cost[b], r = G.cost[b + 1], curve = l + r - 2 * c, at = FOCI[b] + (curve > 0 ? .02 * .5 * (l - r) / curve : 0), a = Math.max(0, b - 2), z = Math.min(FOCI.length - 1, b + 2);
+    return { k: at * G.f / this.f, sure: Math.min(1, (Math.min(G.cost[a], G.cost[z]) - c) / 6), n: G.n };
+  }
   /** Foco real ÷ foco assumido, ou 0 enquanto não houver certeza. */
   get focalEstimate() {
     const { cost, n } = this.lens; if (n < 36) return 0;
@@ -530,18 +556,31 @@ export class Tracker {
   /* ---- quadros-chave e ajuste conjunto ---- */
   #needKeyframe(good) {
     const k = this.kfs.at(-1); if (!k) return true;
-    const gap = this.frame - k.frame; if (gap < 6) return false;
+    const gap = this.t - (k.t ?? -9); if (gap < .19 || this.frame - k.frame < 2) return false;      // em segundos: com poucos quadros por segundo, contar quadros deixava faltar pontos
     let best = 1e9;
     for (const q of this.kfs) { const d = Math.hypot(q.p[0] - this.p[0], q.p[1] - this.p[1], q.p[2] - this.p[2]), a = Math.hypot(...logSO3(mulT(q.R, this.R))); best = Math.min(best, d / .24 + a / (20 * D2R)); }
-    return best > 1 || (good.length < 55 && gap > 12 && best > .3);
+    return best > 1 || (good.length < 55 && gap > .4 && best > .3);
   }
   #keyframe(good, R, Rp, speed = 0) {
-    const kf = { id: this.kfs.length ? this.kfs.at(-1).id + 1 : 1, frame: this.frame, p: Float64Array.from(this.p), R: Float64Array.from(R), Rg: Float64Array.from(Rp), sg: (.22 + speed * .7) * D2R, speed, obs: good.map(({ pt, u, v }) => ({ pt, u, v })), thumb: this.#thumb(this.pyr[2]) };
+    const kf = { id: this.kfs.length ? this.kfs.at(-1).id + 1 : 1, frame: this.frame, t: this.t, p: Float64Array.from(this.p), R: Float64Array.from(R), Rg: Float64Array.from(Rp), sg: (.22 + speed * .7) * D2R, speed, obs: good.map(({ pt, u, v }) => ({ pt, u, v })), thumb: this.#thumb(this.pyr[2]) };
     for (const { pt } of good) pt.kf++;
     this.kfs.push(kf); this.newKf = kf.id; this.#measureLens(kf);
     if (this.kfs.length > 90) this.#dropKeyframe();
-    if (this.kfs.length > 2) { const t0 = now(); this.adjust(); this.stats.ba = now() - t0; }
+    if (this.kfs.length < 3) return;
+    if (this.sliced) this.owe = true; else { const t0 = now(); this.adjust(); this.stats.ba = now() - t0; }
   }
+  /**
+   * Arruma o mapa aos poucos, por até ms milissegundos. Feito de uma vez, o ajuste deixava um buraco de 0,2 s sem imagem
+   * bem na hora de levantar o celular, e a posição escapava. Devolve true enquanto houver o que fazer.
+   */
+  work(ms) {
+    if (!this.job) { if (!this.owe) return false; this.owe = false; this.job = this.#bundle({}); this.jobK = this.kfs.at(-1); this.jobP = Float64Array.from(this.jobK.p); }
+    this.until = now() + ms; if (!this.job.next().done) return true;
+    this.job = null; for (let i = 0; i < 3; i++) this.p[i] += this.jobK.p[i] - this.jobP[i];
+    return !!this.owe;
+  }
+  /** Termina já o ajuste em andamento: o que vem a seguir mexe no mapa inteiro. */
+  finish() { while (this.job) this.work(1e9); }
   /** Mapa cheio: sai o quadro-chave mais redundante (o mais perto de outro). */
   #dropKeyframe() {
     let bi = 1, best = 1e9;
@@ -555,7 +594,8 @@ export class Tracker {
    * Ajuste conjunto: os quadros-chave recentes e os que veem os mesmos pontos se movem com os pontos.
    * Os demais quadros que veem esses pontos entram fixos e seguram a escala.
    */
-  adjust({ windowSize = 5, iters = 3, maxPoints = 240 } = {}) {
+  adjust(o = {}) { this.until = Infinity; for (const _ of this.#bundle(o)); }
+  *#bundle({ windowSize = 5, iters = 3, maxPoints = 240 }) {
     const kfs = this.kfs, last = kfs.at(-1), stamp = this._stamp = (this._stamp || 0) + 1;
     for (const o of last.obs) o.pt.mark = stamp;
     const free = [last];
@@ -569,6 +609,7 @@ export class Tracker {
     for (const k of kfs) if (k.slot < 0) for (const o of k.obs) { const pt = o.pt; if (pt.ba === stamp && pt.fx < 5) { pt.fx++; pt.ob.push(k, o); fixed++; } }
     const list = pts.filter(pt => pt.ob.length > 2).sort((x, y) => y.ob.length - x.ob.length).slice(0, maxPoints);
     if (list.length < 12) return;
+    for (const pt of list) pt.held = true;                 // enquanto isso, só o ajuste mexe na distância destes pontos
     const n = free.length * 6, F = free.length, f = this.f, q = new Float64Array(3), s2 = PX_SIGMA * PX_SIGMA;
     const H = new Float64Array(n * n), b = new Float64Array(n), N = list.length;
     const I = new Float64Array(N * 6), g = new Float64Array(N * 3), W = new Float64Array(N * F * 18), has = new Uint8Array(N * F), Y = new Float64Array(18);
@@ -585,6 +626,7 @@ export class Tracker {
     for (let it = 0; it < iters; it++) {
       H.fill(0); b.fill(0); W.fill(0); has.fill(0);
       for (let t = 0; t < N; t++) {
+        if (!(t & 7) && now() > this.until) yield;
         const pt = list[t], X = pt.X, l = pt.ob; let V0 = 0, V1 = 0, V2 = 0, V3 = 0, V4 = 0, V5 = 0, g0 = 0, g1 = 0, g2 = 0;
         for (let e = 0; e < l.length; e += 2) {
           const k = l[e], o = l[e + 1], R = k.R, p = k.p, i = k.slot; if (!this.project(X, R, p, q)) continue;
@@ -639,13 +681,15 @@ export class Tracker {
         for (let i = 0; i < F; i++) if (has[t * F + i]) { const M = (t * F + i) * 18; for (let r = 0; r < 6; r++) { const s = b[i * 6 + r]; e0 -= W[M + r * 3] * s; e1 -= W[M + r * 3 + 1] * s; e2 -= W[M + r * 3 + 2] * s; } }
         X[0] += I[u] * e0 + I[u + 1] * e1 + I[u + 2] * e2; X[1] += I[u + 1] * e0 + I[u + 3] * e1 + I[u + 4] * e2; X[2] += I[u + 2] * e0 + I[u + 4] * e1 + I[u + 5] * e2;
       }
-      const c1 = cost();
+      const c1 = cost(); if (now() > this.until) yield;
       if (c1 < c0) { const gain = (c0 - c1) / c0; c0 = c1; lambda = Math.max(1e-6, lambda * .2); if (gain < .004) break; }
       else { free.forEach((k, i) => { k.p.set(oldP[i][0]); k.R = oldP[i][1]; }); for (let t = 0; t < N; t++) list[t].X.set(oldX.subarray(t * 3, t * 3 + 3)); lambda *= 8; }
     }
     // Descarta observações incoerentes e reescreve a forma inversa dos pontos que ainda amadurecem.
-    let dropped = false;
+    let dropped = false, turn_ = 0;
     for (const pt of list) {
+      if (!(++turn_ & 15) && now() > this.until) yield;
+      pt.held = false;
       const l = pt.ob, m = l.length / 2; let bad = 0;
       for (let e = 0; e < l.length; e += 2) if (!this.project(pt.X, l[e].R, l[e].p, q) || Math.hypot(l[e + 1].u - q[0], l[e + 1].v - q[1]) > 3.2) { l[e + 1].drop = true; bad++; dropped = true; }
       if (bad > m * .5) { pt.bad = true; continue; }
@@ -657,7 +701,7 @@ export class Tracker {
     }
     if (dropped) for (const k of kfs) if (k.obs.some(o => o.drop || o.pt.bad)) k.obs = k.obs.filter(o => !o.drop && !o.pt.bad);
     // O quadro atual acompanha o último quadro-chave.
-    if (last.frame === this.frame) { this.p.set(last.p); this.R = last.R; }
+    if (!this.sliced && last.frame === this.frame) { this.p.set(last.p); this.R = last.R; }
   }
   /** Erro esperado de profundidade pelo ângulo entre as vistas, em metros. */
   #spread(pt, l) {
@@ -735,6 +779,7 @@ export class Tracker {
   /** O iPhone virou: a imagem trocou de lado. As medidas antigas continuam valendo em relação ao centro. */
   resize(w, h) {
     if (w === this.w && h === this.h) return;
+    this.finish();
     const du = (w - this.w) / 2, dv = (h - this.h) / 2, f = this.f; Object.assign(this, { w, h, cx: (w - 1) / 2, cy: (h - 1) / 2, f, pyr: null });
     for (const pt of this.points) { pt.ref.u += du; pt.ref.v += dv; }
     for (const k of this.kfs) { k.thumb = null; for (const o of k.obs) { o.u += du; o.v += dv; } }
@@ -742,6 +787,7 @@ export class Tracker {
 
   /** Só o essencial do mapa, para reconhecer a sala em outro dia. */
   save() {
+    this.finish();
     this.bridge = false; this.deep = null;
     const pts = this.points.filter(p => p.mature && !p.bad && p.kf > 1).sort((a, b) => b.obs - a.obs).slice(0, 1600), id = new Map(pts.map((p, i) => [p, i])), n = pts.length, G = REF * REF * LEVELS;
     const img = new Uint8Array(n * G), num = new Float64Array(n * 22), kn = [];
@@ -779,14 +825,14 @@ export class Tracker {
    */
   probe(tag) {
     this.bridge = true;
-    const o = new Float64Array(3), pts = [], out = [];
-    for (const pt of this.points) if (!pt.bad && pt.seen >= this.frame - 1 && this.project(pt.X, this.R, this.p, o) && o[0] > 1 && o[1] > 1 && o[0] < this.w - 2 && o[1] < this.h - 2) { pts.push(pt); out.push(o[0], o[1]); }
-    (this.marks ??= new Map()).set(tag, this.frame); (this.shots ??= []).push({ tag, pts, frame: this.frame, R: Float64Array.from(this.R), p: Float64Array.from(this.p), kf: this.kfs.at(-1)?.id }); if (this.shots.length > 4) this.shots.shift();
+    const o = new Float64Array(3), pts = [], out = [], uv = [];
+    for (const pt of this.points) if (!pt.bad && pt.seen >= this.frame - 1 && this.project(pt.X, this.R, this.p, o) && o[0] > 1 && o[1] > 1 && o[0] < this.w - 2 && o[1] < this.h - 2) { pts.push(pt); out.push(o[0], o[1]); const now = pt.seen === this.frame; uv.push(now ? pt.mu : 0, now ? pt.mv : 0); }
+    (this.marks ??= new Map()).set(tag, this.frame); (this.shots ??= []).push({ tag, pts, uv, Rg: this._Rg, frame: this.frame, R: Float64Array.from(this.R), p: Float64Array.from(this.p), kf: this.kfs.at(-1)?.id }); if (this.shots.length > 4) this.shots.shift();
     return Float32Array.from(out);
   }
   measure(tag, rho, sure = 1, grid = null) {
     const i = (this.shots ||= []).findIndex(s => s.tag === tag); if (i < 0 || this.state !== 'ok') return 0;
-    const s = this.shots[i], c = s.p, o = new Float64Array(3), all = []; this.shots.splice(0, i + 1);
+    const s = this.shots[i], c = s.p, o = new Float64Array(3), all = []; this.shots.splice(0, i + 1); this.#lensByDepth(s, rho);
     s.pts.forEach((pt, j) => { if (pt.bad || !(rho[j] > 0) || !this.project(pt.X, s.R, c, o)) return; all.push([Math.log(1 / rho[j] / o[2]), pt, rho[j], (pt.mature ? 1 : .35) * (pt.floor ? 1.5 : 1)]); });
     if (all.length < 8 && !(grid && this.lost)) return 0;
     if (grid) this.deep = { ...grid, R: s.R, p: s.p, w: this.w, h: this.h, t: this.t };
@@ -794,7 +840,13 @@ export class Tracker {
     // Quanto a vizinhança inteira escorregou: mediana com peso dos pontos firmes.
     all.sort((a, b) => a[0] - b[0]); let sum = 0, acc = 0, m = 0; for (const a of all) sum += a[3]; for (const a of all) { acc += a[3]; if (acc >= sum / 2) { m = a[0]; break; } }
     let near = 0; for (const a of all) if (Math.abs(a[0] - m) < .14) near += a[3];
-    if (near > sum * .45 && Math.abs(m) > .008) this.#stretch(s, Math.exp(Math.max(-.35, Math.min(.35, m)) * SCALE_GAIN * sure)); else if (near <= sum * .45) { this.deep = null; return 0; }
+    if (near > sum * .6 && Math.abs(m) < .1 && this.t - (this.bridgeT ?? 0) > .8) this.agreed = true;
+    if (near > sum * .45 && Math.abs(m) > .008) this.#stretch(s, Math.exp(Math.max(-.35, Math.min(.35, m)) * SCALE_GAIN * sure)); else if (near <= sum * .45) {
+      // Os pontos não concordam nem entre si. Se acabaram de nascer, vale a distância da IA.
+      if (!(this.bridgeT !== undefined && this.t - this.bridgeT < 5)) { this.deep = null; return 0; }
+      for (const [, pt, r] of all) if (this.project(pt.X, s.R, c, o)) { pt.rho *= r * o[2]; pt.var = Math.max(pt.var, (pt.rho * .12) ** 2); pt.mature = false; this.#place(pt); }
+      return m;
+    }
     // Pontos ainda sem distância firme recebem a da IA, com o erro típico dela.
     for (const [, pt, r] of all) {
       if (pt.mature || pt.bad || !this.project(pt.X, s.R, c, o)) continue;
@@ -848,6 +900,25 @@ export class Tracker {
 }
 const SCALE_GAIN = .7;
 
+/** Focos testados com a ajuda da profundidade, em relação ao assumido. */
+const FOCI = Array.from({ length: 25 }, (_, i) => .78 + i * .02);
+/** Erro médio (em desvios) de levar os pontos da foto A para a B com o giro do sensor, na melhor translação. */
+function pairCost(pair, RA, RB, f, flip) {
+  const M = mulT(transpose(RB), transpose(RA)), n = pair.length, E = new Float64Array(n * 5); let t = [0, 0, 0];      // M: de A para B
+  for (let i = 0; i < n; i++) { const a = pair[i][flip], b = pair[i][1 - flip], z = 1 / a[2], x = a[0] / f * z, y = a[1] / f * z; E.set([M[0] * x + M[1] * y - M[2] * z, M[3] * x + M[4] * y - M[5] * z, -(M[6] * x + M[7] * y - M[8] * z), b[0], b[1]], i * 5); }
+  const res = i => { const o = i * 5, z = E[o + 2] + t[2]; if (z < .2) return 9; const ex = f * (E[o] - t[0]) / z - E[o + 3], ey = f * (E[o + 1] - t[1]) / z - E[o + 4], sg = 1 + .07 * f * Math.hypot(t[0], t[1]) / z; return Math.hypot(ex, ey) / sg; };
+  for (let it = 0; it < 5; it++) {
+    const H = new Float64Array(9), g = new Float64Array(3);
+    for (let i = 0; i < n; i++) {
+      const o = i * 5, z = E[o + 2], w = (it ? 1 / (1 + (res(i) / 1.5) ** 2) ** 2 : 1) / (z * z), u = E[o + 3], v = E[o + 4], r1 = f * E[o] - u * z, r2 = f * E[o + 1] - v * z;
+      H[0] += w * f * f; H[4] += w * f * f; H[2] += w * f * u; H[5] += w * f * v; H[8] += w * (u * u + v * v); g[0] += w * f * r1; g[1] += w * f * r2; g[2] += w * (u * r1 + v * r2);
+    }
+    H[6] = H[2]; H[7] = H[5]; for (const k of [0, 4]) H[k] += 1e-6 * H[0] + 1e-9; H[8] += H[0] * .001;     // ir para a frente quase não acontece numa volta
+    if (!cholSolve(H, g, 3)) return 9; t = Array.from(g);
+  }
+  let c = 0; for (let i = 0; i < n; i++) c += Math.min(6, res(i) ** 2); return c / n;
+}
+const transpose = R => [R[0], R[3], R[6], R[1], R[4], R[7], R[2], R[5], R[8]];
 /** Focos testados, em relação ao assumido. */
 const LENS = Array.from({ length: 25 }, (_, i) => .88 + i * .01);
 const J1 = new Float64Array(6), J2 = new Float64Array(6), UP = new Float64Array([0, 1, 0]);

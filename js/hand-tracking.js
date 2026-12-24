@@ -701,7 +701,9 @@ export class HandRenderer {
     }));
     this.ring.frustumCulled = false; this.ring.renderOrder = 16; this.ring.visible = false; this.scene.add(this.ring);
   }
-  setStyle(name) { const s = this.style = STYLES[name] || STYLES.quest; this.uStyle.value = s.id; for (const k in this.lines) this.lines[k].value.fromArray(s[k]); }
+  setStyle(name) { const s = this.style = STYLES[name] || STYLES.quest; this.uStyle.value = s.id; const T = s === STYLES.quest && this.tint; Object.keys(this.lines).forEach((k, i) => this.lines[k].value.fromArray(T ? T[i] : s[k])); if (T) this.style = { ...s, sparks: this.tintSparks }; this.styleName = name; }
+  /** Cor do tema no estilo padrão das mãos: [contorno, pinça, brilho]. */
+  setTint(t, sparks) { this.tint = t; this.tintSparks = sparks; this.setStyle(this.styleName); }
   /** Anel do portal em (x, y), raio r em pixels; k vai de 0 a 1. null apaga. */
   portal(o, view) {
     this.ring.visible = !!o; if (!o) return; const u = this.ring.material.uniforms; u.uC.value.set(o.x, o.y); u.uR.value = o.r; u.uK.value = o.k; u.uSize.value.set(view.W, view.H); if (o.colors) { u.uA.value.fromArray(o.colors[0]); u.uB.value.fromArray(o.colors[1]); }
